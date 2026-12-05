@@ -1,12 +1,62 @@
+use super::hotkey::parse_hotkey;
 use super::{App, Message, Tab, theme};
 use crate::iced_ui::icons::load_icon_size;
-use iced::widget::{Scrollable, Space, TextInput, button, checkbox, column, container, row, text};
+use iced::widget::{
+    Scrollable, Space, TextInput, button, checkbox, column, container, progress_bar, row, text,
+};
 use iced::{Alignment, Element, Font, Length, Padding, font};
 
 pub fn settings_view(app: &App) -> Element<'_, Message> {
+    let mut top_banners = column![].spacing(8);
+
+    if let Some(err) = &app.error {
+        top_banners = top_banners.push(
+            container(
+                row![
+                    load_icon_size("warning", 16.0),
+                    text(format!("Error: {err}"))
+                        .size(theme::fs(13.0))
+                        .style(theme::danger_text_style()),
+                    Space::new().width(Length::Fill),
+                    button(text("Dismiss").size(theme::fs(12.0)))
+                        .on_press(Message::DismissError)
+                        .padding(Padding::from([4, 8]))
+                        .style(theme::ghost_button())
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            )
+            .padding(10)
+            .style(theme::error_banner)
+            .width(Length::Fill),
+        );
+    }
+
+    if let Some((toast_msg, seq)) = &app.toast {
+        top_banners = top_banners.push(
+            container(
+                row![
+                    load_icon_size("info", 14.0),
+                    text(toast_msg).size(theme::fs(12.0)),
+                    Space::new().width(Length::Fill),
+                    button(load_icon_size("x", 12.0))
+                        .on_press(Message::DismissToast(*seq))
+                        .padding(Padding::from([2, 6]))
+                        .style(theme::ghost_button())
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            )
+            .padding(Padding::from([6, 12]))
+            .style(theme::badge_container)
+            .width(Length::Fill),
+        );
+    }
+
     let content = column![
         settings_tabs(app),
-        Space::new().height(Length::Fixed(28.0)),
+        top_banners,
+        Space::new().height(Length::Fixed(20.0)),
         row![
             container(load_icon_size("settings", 24.0))
                 .padding(10)
@@ -140,20 +190,35 @@ fn settings_form(app: &App) -> Element<'_, Message> {
             .width(Length::Fill),
         Space::new().height(Length::Fixed(40.0)),
         container(
-            button(
-                row![
-                    load_icon_size("check", 16.0),
-                    text("Save All Changes").size(theme::fs(15.0)).font(Font {
-                        weight: font::Weight::Bold,
-                        ..Font::default()
-                    })
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-            )
-            .on_press(Message::SaveSettings)
-            .padding(Padding::from([12, 28]))
-            .style(theme::primary_button())
+            row![
+                button(
+                    row![
+                        load_icon_size("check", 16.0),
+                        text("Save All Changes").size(theme::fs(15.0)).font(Font {
+                            weight: font::Weight::Bold,
+                            ..Font::default()
+                        })
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::SaveSettings)
+                .padding(Padding::from([12, 28]))
+                .style(theme::primary_button()),
+                button(
+                    row![
+                        load_icon_size("refresh", 15.0),
+                        text("Reset to Defaults").size(theme::fs(14.0)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::ResetSettings)
+                .padding(Padding::from([12, 20]))
+                .style(theme::secondary_button()),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
         )
         .width(Length::Fill)
         .align_x(Alignment::Center),
@@ -179,6 +244,7 @@ fn section_header<'a>(icon: &'a str, title: &'a str) -> Element<'a, Message> {
     .into()
 }
 
+#[allow(clippy::too_many_lines)]
 fn search_settings_fields(app: &App) -> Element<'_, Message> {
     column![
         row![
@@ -262,10 +328,26 @@ fn search_settings_fields(app: &App) -> Element<'_, Message> {
                 .size(theme::fs(13.0))
                 .width(Length::Fixed(200.0))
                 .on_input(Message::GlobalHotkeyChanged)
+                .on_submit(Message::CommitTextInputs)
                 .style(theme::search_input())
         ]
         .spacing(12)
         .align_y(Alignment::Center),
+        if parse_hotkey(&app.settings.global_hotkey).is_none() {
+            Element::from(
+                text("Invalid hotkey format — use e.g. Alt+Space or Ctrl+Shift+K")
+                    .size(theme::fs(11.5))
+                    .style(theme::danger_text_style()),
+            )
+        } else if let Some(warning) = &app.hotkey_warning {
+            Element::from(
+                text(warning)
+                    .size(theme::fs(11.5))
+                    .style(theme::danger_text_style()),
+            )
+        } else {
+            Element::from(Space::new().height(0))
+        },
     ]
     .into()
 }
@@ -347,12 +429,32 @@ fn system_integration_section(app: &App) -> Element<'_, Message> {
             .on_toggle(Message::ToggleGitignore)
             .size(theme::fs(18.0))
             .text_size(13),
+        checkbox(app.settings.auto_index_on_startup)
+            .label("Sync indexed folders automatically on startup")
+            .on_toggle(Message::ToggleAutoIndexOnStartup)
+            .size(theme::fs(18.0))
+            .text_size(13),
+        checkbox(app.settings.enable_ocr)
+            .label("Enable OCR for scanned documents (slower indexing)")
+            .on_toggle(Message::ToggleEnableOcr)
+            .size(theme::fs(18.0))
+            .text_size(13),
     ]
     .spacing(14)
     .into()
 }
 
 fn appearance_section(app: &App) -> Element<'_, Message> {
+    use crate::settings::Theme as AppTheme;
+
+    let theme_opt = |t: AppTheme, label: &'static str| -> Element<'_, Message> {
+        button(text(label).size(theme::fs(13.0)))
+            .on_press(Message::ThemeChanged(t))
+            .padding(Padding::from([6, 14]))
+            .style(theme::selectable_button(app.settings.theme == t))
+            .into()
+    };
+
     column![
         row![
             column![
@@ -360,17 +462,19 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
                     weight: font::Weight::Bold,
                     ..Font::default()
                 }),
-                text("Switch between Windows 11 Dark mode and Light mode")
+                text("Follow system appearance or force Light / Dark mode")
                     .size(theme::fs(12.0))
                     .style(theme::dim_text_style()),
             ]
             .spacing(2)
             .width(Length::Fill),
-            checkbox(app.is_dark)
-                .label("Dark Theme")
-                .on_toggle(|_| Message::ToggleTheme)
-                .size(theme::fs(20.0))
-                .text_size(13),
+            row![
+                theme_opt(AppTheme::Auto, "System"),
+                theme_opt(AppTheme::Light, "Light"),
+                theme_opt(AppTheme::Dark, "Dark"),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
@@ -480,7 +584,62 @@ fn behavior_section(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn data_management_section(_app: &App) -> Element<'_, Message> {
+fn data_management_section(app: &App) -> Element<'_, Message> {
+    let action_area: Element<'_, Message> = app.rebuild_progress.map_or_else(
+        || {
+            if app.confirm_rebuild {
+                row![
+                    text("This clears and rescans all indexed folders. Continue?")
+                        .size(theme::fs(12.5))
+                        .style(theme::danger_text_style()),
+                    Space::new().width(Length::Fill),
+                    button(text("Confirm Rebuild").size(theme::fs(12.5)))
+                        .on_press(Message::RebuildIndex)
+                        .padding(Padding::from([6, 14]))
+                        .style(theme::primary_button()),
+                    button(text("Cancel").size(theme::fs(12.5)))
+                        .on_press(Message::CancelRebuildConfirm)
+                        .padding(Padding::from([6, 14]))
+                        .style(theme::ghost_button()),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                button(
+                    row![
+                        load_icon_size("database", 14.0),
+                        text("Rebuild Search Index").size(theme::fs(13.0))
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::RequestRebuildIndex)
+                .padding(Padding::from([8, 18]))
+                .style(theme::secondary_button())
+                .into()
+            }
+        },
+        |p| {
+            column![
+                row![
+                    container(progress_bar(0.0..=1.0, p)).width(Length::Fixed(180.0)),
+                    text(app.rebuild_status.as_deref().unwrap_or("Indexing..."))
+                        .size(theme::fs(12.0))
+                        .style(theme::muted_text_style()),
+                    Space::new().width(Length::Fill),
+                    button(text("Cancel").size(theme::fs(12.0)))
+                        .on_press(Message::CancelIndexing)
+                        .padding(Padding::from([6, 14]))
+                        .style(theme::secondary_button()),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ]
+            .into()
+        },
+    );
+
     column![
         text("Force Complete Index Rebuild")
             .size(theme::fs(14.0))
@@ -489,14 +648,7 @@ fn data_management_section(_app: &App) -> Element<'_, Message> {
             .size(theme::fs(12.0))
             .style(theme::dim_text_style()),
         Space::new().height(Length::Fixed(10.0)),
-        button(
-            row![load_icon_size("database", 14.0), text("Rebuild Search Index").size(theme::fs(13.0))]
-                .spacing(8)
-                .align_y(Alignment::Center)
-        )
-        .on_press(Message::RebuildIndex)
-        .padding(Padding::from([8, 18]))
-        .style(theme::secondary_button())
+        action_area,
     ]
     .spacing(6)
     .into()
@@ -537,6 +689,18 @@ fn privacy_security_section() -> Element<'static, Message> {
         .padding(14)
         .style(theme::badge_container)
         .width(Length::Fill),
+        Space::new().height(Length::Fixed(8.0)),
+        button(
+            row![
+                load_icon_size("folder-open", 14.0),
+                text("Open Data Folder").size(theme::fs(12.5))
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        )
+        .on_press(Message::OpenFile(app_dir_str))
+        .padding(Padding::from([7, 14]))
+        .style(theme::secondary_button()),
     ]
     .spacing(6)
     .into()

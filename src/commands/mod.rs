@@ -91,6 +91,24 @@ impl AppState {
         self: &Arc<Self>,
         path: std::path::PathBuf,
     ) -> crate::error::Result<()> {
+        let _rx = self.start_indexing_dirs(vec![path]).await?;
+        Ok(())
+    }
+
+    /// Starts a new indexing run sequentially across `paths`, superseding any
+    /// run already in flight.
+    ///
+    /// Returns a receiver that resolves when all directories finish scanning or
+    /// when the run is cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a panic from the previous run's task and any error returned by
+    /// the scanner.
+    pub async fn start_indexing_dirs(
+        self: &Arc<Self>,
+        paths: Vec<std::path::PathBuf>,
+    ) -> crate::error::Result<tokio::sync::oneshot::Receiver<()>> {
         // Supersede the previous run *first*, then wait for it to actually stop.
         let previous = self.indexing_handle.lock().take();
         let cancel = self.indexing_control.begin();
@@ -115,30 +133,40 @@ impl AppState {
         exclude_patterns.sort_unstable();
         exclude_patterns.dedup();
 
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let scanner = Arc::clone(&self.scanner);
         let handle = tokio::spawn(async move {
-            match scanner.scan_directory(path, exclude_patterns, cancel).await {
-                Ok(report) => {
-                    if report.write_errors > 0 {
-                        tracing::error!(
-                            "Indexing completed with {} write errors ({} documents written)",
-                            report.write_errors,
-                            report.documents_written
-                        );
-                    } else {
-                        tracing::info!(
-                            "Indexing completed: {} documents written{}",
-                            report.documents_written,
-                            if report.cancelled { " (cancelled)" } else { "" }
-                        );
-                    }
+            for path in paths {
+                if cancel.is_cancelled() {
+                    break;
                 }
-                Err(e) => tracing::error!("Indexing failed: {e}"),
+                match scanner
+                    .scan_directory(path, exclude_patterns.clone(), cancel.clone())
+                    .await
+                {
+                    Ok(report) => {
+                        if report.write_errors > 0 {
+                            tracing::error!(
+                                "Indexing completed with {} write errors ({} documents written)",
+                                report.write_errors,
+                                report.documents_written
+                            );
+                        } else {
+                            tracing::info!(
+                                "Indexing completed: {} documents written{}",
+                                report.documents_written,
+                                if report.cancelled { " (cancelled)" } else { "" }
+                            );
+                        }
+                    }
+                    Err(e) => tracing::error!("Indexing failed: {e}"),
+                }
             }
+            let _ = done_tx.send(());
         });
 
         *self.indexing_handle.lock() = Some(handle);
-        Ok(())
+        Ok(done_rx)
     }
 
     #[allow(clippy::too_many_arguments)]

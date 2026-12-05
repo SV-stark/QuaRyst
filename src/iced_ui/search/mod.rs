@@ -26,7 +26,9 @@ use super::{App, Message, SearchMode, Tab, theme};
 use crate::iced_ui::icons::load_icon_size;
 use context_menu::context_menu_overlay;
 use filters::{collapsed_sidebar, filter_chips, left_sidebar};
-use iced::widget::{Space, TextInput, button, column, container, mouse_area, row, stack, text};
+use iced::widget::{
+    Space, TextInput, button, column, container, mouse_area, row, stack, text, tooltip,
+};
 use iced::{Alignment, Element, Font, Length, Padding, font};
 use preview::right_panel;
 use results::results_panel;
@@ -60,6 +62,29 @@ pub fn search_view(app: &App) -> Element<'_, Message> {
         );
     }
 
+    if let Some(err) = &app.error {
+        col = col.push(
+            container(
+                row![
+                    load_icon_size("warning", 16.0),
+                    text(format!("Error: {err}"))
+                        .size(theme::fs(13.0))
+                        .style(theme::danger_text_style()),
+                    Space::new().width(Length::Fill),
+                    button(text("Dismiss").size(theme::fs(12.0)))
+                        .on_press(Message::DismissError)
+                        .padding(Padding::from([4, 8]))
+                        .style(theme::ghost_button())
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            )
+            .padding(10)
+            .style(theme::error_banner)
+            .width(Length::Fill),
+        );
+    }
+
     if let Some(err) = &app.search_error {
         col = col.push(
             container(
@@ -83,9 +108,32 @@ pub fn search_view(app: &App) -> Element<'_, Message> {
         );
     }
 
-    col.push(main_layout(app))
-        .push(shadcn_iced::separator::separator())
-        .push(status_bar(app))
+    col = col
+        .push(main_layout(app))
+        .push(shadcn_iced::separator::separator());
+
+    if let Some((toast_msg, seq)) = &app.toast {
+        col = col.push(
+            container(
+                row![
+                    load_icon_size("info", 14.0),
+                    text(toast_msg).size(theme::fs(12.0)),
+                    Space::new().width(Length::Fill),
+                    button(load_icon_size("x", 12.0))
+                        .on_press(Message::DismissToast(*seq))
+                        .padding(Padding::from([2, 6]))
+                        .style(theme::ghost_button())
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            )
+            .padding(Padding::from([6, 18]))
+            .style(theme::header_container)
+            .width(Length::Fill),
+        );
+    }
+
+    col.push(status_bar(app))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -145,53 +193,73 @@ fn top_navigation(app: &App) -> Element<'_, Message> {
                 )
             },
             // Case Match Toggle Button ("Aa")
-            button(text("Aa").size(theme::fs(12.0)).font(Font {
-                weight: font::Weight::Bold,
-                ..Font::default()
-            }))
-            .on_press(Message::ToggleCaseSensitive(!app.settings.case_sensitive))
-            .style(move |t, s| theme::nav_button(app.settings.case_sensitive)(t, s))
-            .padding(Padding::from([5, 8])),
+            tooltip(
+                button(text("Aa").size(theme::fs(12.0)).font(Font {
+                    weight: font::Weight::Bold,
+                    ..Font::default()
+                }))
+                .on_press(Message::ToggleCaseSensitive(!app.settings.case_sensitive))
+                .style(move |t, s| theme::nav_button(app.settings.case_sensitive)(t, s))
+                .padding(Padding::from([5, 8])),
+                container(text("Match Case").size(theme::fs(11.0)))
+                    .padding(Padding::from([4, 8]))
+                    .style(theme::badge_container),
+                tooltip::Position::Bottom,
+            ),
             // Whole Word Toggle Button ("W")
-            button(text("W").size(theme::fs(12.0)).font(Font {
-                weight: font::Weight::Bold,
-                ..Font::default()
-            }))
-            .on_press(Message::ToggleWholeWord(!app.settings.whole_word))
-            .style(move |t, s| theme::nav_button(app.settings.whole_word)(t, s))
-            .padding(Padding::from([5, 8])),
+            tooltip(
+                button(text("W").size(theme::fs(12.0)).font(Font {
+                    weight: font::Weight::Bold,
+                    ..Font::default()
+                }))
+                .on_press(Message::ToggleWholeWord(!app.settings.whole_word))
+                .style(move |t, s| theme::nav_button(app.settings.whole_word)(t, s))
+                .padding(Padding::from([5, 8])),
+                container(text("Whole Word").size(theme::fs(11.0)))
+                    .padding(Padding::from([4, 8]))
+                    .style(theme::badge_container),
+                tooltip::Position::Bottom,
+            ),
             // Search Mode Toggle Button
-            button(
-                row![
-                    load_icon_size(
-                        match app.search_mode {
-                            SearchMode::FullText => "file-text",
-                            SearchMode::Filename => "file",
-                        },
-                        12.0
-                    ),
-                    text(match app.search_mode {
-                        SearchMode::FullText => "Text",
-                        SearchMode::Filename => "File",
-                    })
-                    .size(theme::fs(11.0))
-                    .font(Font {
-                        weight: font::Weight::Bold,
-                        ..Font::default()
-                    })
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-            )
-            .on_press(Message::SearchModeChanged(match app.search_mode {
-                SearchMode::FullText => SearchMode::Filename,
-                SearchMode::Filename => SearchMode::FullText,
-            }))
-            .style(move |t, s| {
-                let active = matches!(app.search_mode, SearchMode::Filename);
-                theme::nav_button(active)(t, s)
-            })
-            .padding(Padding::from([5, 10])),
+            tooltip(
+                button(
+                    row![
+                        load_icon_size(
+                            match app.search_mode {
+                                SearchMode::FullText => "file-text",
+                                SearchMode::Filename => "file",
+                            },
+                            12.0
+                        ),
+                        text(match app.search_mode {
+                            SearchMode::FullText => "Text",
+                            SearchMode::Filename => "File",
+                        })
+                        .size(theme::fs(11.0))
+                        .font(Font {
+                            weight: font::Weight::Bold,
+                            ..Font::default()
+                        })
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::SearchModeChanged(match app.search_mode {
+                    SearchMode::FullText => SearchMode::Filename,
+                    SearchMode::Filename => SearchMode::FullText,
+                }))
+                .style(move |t, s| {
+                    let active = matches!(app.search_mode, SearchMode::Filename);
+                    theme::nav_button(active)(t, s)
+                })
+                .padding(Padding::from([5, 10])),
+                container(
+                    text("Switch between Full Text and Filename search").size(theme::fs(11.0))
+                )
+                .padding(Padding::from([4, 8]))
+                .style(theme::badge_container),
+                tooltip::Position::Bottom,
+            ),
             if app.is_searching {
                 Element::from(
                     container(
@@ -235,22 +303,61 @@ fn top_navigation(app: &App) -> Element<'_, Message> {
     .width(Length::FillPortion(3))
     .max_width(850.0);
 
-    let menu_items = row![
-        // Direct Client Theme Switcher (Dark 🌙 / Light ☀️)
-        button(load_icon_size(
-            if app.is_dark { "sun" } else { "moon" },
-            18.0
-        ))
-        .on_press(Message::ToggleTheme)
-        .style(theme::ghost_button())
-        .padding(10.0),
-        // Settings Button
-        button(load_icon_size("settings", 18.0))
-            .on_press(Message::TabChanged(Tab::Settings))
+    let mut menu_items = row![].spacing(6).align_y(Alignment::Center);
+
+    if let Some(ver) = &app.update_available {
+        menu_items = menu_items.push(
+            container(
+                row![
+                    button(
+                        row![
+                            load_icon_size("download", 13.0),
+                            text(format!("v{ver}")).size(theme::fs(11.0)).font(Font {
+                                weight: font::Weight::Bold,
+                                ..Font::default()
+                            }),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center)
+                    )
+                    .on_press(Message::OpenReleasesPage)
+                    .style(theme::ghost_button())
+                    .padding(Padding::from([4, 8])),
+                    button(load_icon_size("x", 11.0))
+                        .on_press(Message::DismissUpdate)
+                        .style(theme::ghost_button())
+                        .padding(Padding::from([4, 4])),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .style(theme::accent_badge_container),
+        );
+    }
+
+    menu_items = menu_items
+        .push(tooltip(
+            button(load_icon_size(
+                if app.is_dark { "sun" } else { "moon" },
+                18.0,
+            ))
+            .on_press(Message::ToggleTheme)
             .style(theme::ghost_button())
             .padding(10.0),
-    ]
-    .spacing(6);
+            container(text("Cycle Theme (System / Light / Dark)").size(theme::fs(11.0)))
+                .padding(Padding::from([4, 8]))
+                .style(theme::badge_container),
+            tooltip::Position::Bottom,
+        ))
+        .push(tooltip(
+            button(load_icon_size("settings", 18.0))
+                .on_press(Message::TabChanged(Tab::Settings))
+                .style(theme::ghost_button())
+                .padding(10.0),
+            container(text("Settings").size(theme::fs(11.0)))
+                .padding(Padding::from([4, 8]))
+                .style(theme::badge_container),
+            tooltip::Position::Bottom,
+        ));
 
     container(
         row![
@@ -285,19 +392,23 @@ fn main_layout(app: &App) -> Element<'_, Message> {
         shadcn_iced::separator::vertical_separator(),
         column![
             filter_chips(app),
-            if app.filter_extensions.is_empty() {
-                Element::from(Space::new().height(0))
-            } else {
+            if app.has_active_filters() {
                 Element::from(shadcn_iced::separator::separator())
+            } else {
+                Element::from(Space::new().height(0))
             },
-            row![
-                container(results_panel(app)).width(Length::FillPortion(1)),
-                shadcn_iced::separator::vertical_separator(),
-                container(right_panel(app))
-                    .style(theme::main_content_container)
-                    .width(Length::FillPortion(1)),
-            ]
-            .height(Length::Fill)
+            if app.settings.show_preview_panel {
+                row![
+                    container(results_panel(app)).width(Length::FillPortion(1)),
+                    shadcn_iced::separator::vertical_separator(),
+                    container(right_panel(app))
+                        .style(theme::main_content_container)
+                        .width(Length::FillPortion(1)),
+                ]
+                .height(Length::Fill)
+            } else {
+                row![container(results_panel(app)).width(Length::Fill)].height(Length::Fill)
+            }
         ]
         .width(Length::Fill),
     ]
@@ -386,6 +497,16 @@ fn status_bar(app: &App) -> Element<'_, Message> {
 
     if let Some(status) = &app.rebuild_status {
         status_row = status_row.push(text(status).size(theme::fs(11.0)));
+    }
+
+    if app.rebuild_progress.is_some() {
+        status_row = status_row.push(Space::new().width(Length::Fixed(8.0)));
+        status_row = status_row.push(
+            button(text("Cancel").size(theme::fs(10.0)))
+                .on_press(Message::CancelIndexing)
+                .style(theme::secondary_button())
+                .padding(Padding::from([2, 8])),
+        );
     }
 
     container(status_row.padding(Padding {

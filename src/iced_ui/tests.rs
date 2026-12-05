@@ -277,3 +277,136 @@ fn test_contradictory_size_bounds_return_nothing_rather_than_everything() {
     assert_eq!(parsed.min_size, Some(10_485_760));
     assert_eq!(parsed.max_size, Some(1_048_576));
 }
+
+fn sample_file_item(title: &str, path: &str, ext: &str) -> FileItem {
+    FileItem {
+        score: 1.0,
+        path: path.to_string(),
+        title: title.to_string(),
+        extension: Some(CompactString::from(ext)),
+        size: Some(1024),
+        modified: Some(1_700_000_000),
+        snippets: Vec::new(),
+    }
+}
+
+#[test]
+fn window_unfocused_does_not_minimize_and_tracks_focus() {
+    let mut app = App {
+        window_focused: true,
+        window_minimized: false,
+        ..App::default()
+    };
+    let id = iced::window::Id::unique();
+    let _ = super::commands::update(&mut app, super::Message::WindowUnfocused(id));
+    assert!(!app.window_focused);
+    assert!(!app.window_minimized);
+
+    let _ = super::commands::update(&mut app, super::Message::WindowFocused(id));
+    assert!(app.window_focused);
+    assert!(!app.window_minimized);
+    assert_eq!(app.window_id, Some(id));
+}
+
+#[test]
+fn search_results_received_auto_selects_first_visible_result() {
+    let mut app = App {
+        search_id: 3,
+        is_searching: true,
+        ..App::default()
+    };
+    let items = vec![
+        sample_file_item("alpha.rs", "src/alpha.rs", "rs"),
+        sample_file_item("beta.rs", "src/beta.rs", "rs"),
+    ];
+    let _ = super::commands::update(&mut app, super::Message::SearchResultsReceived(3, items));
+    assert!(!app.is_searching);
+    assert_eq!(app.selected_index, Some(0));
+}
+
+#[test]
+fn clear_filters_resets_column_filters_and_size() {
+    let mut app = App {
+        filter_extension: "pdf".to_string(),
+        min_size: "1".to_string(),
+        max_size: "10".to_string(),
+        filter_size: ">1MB".to_string(),
+        date_filter: super::model::DateFilter::Today,
+        column_filters: super::model::ColumnFilters {
+            name: "report".to_string(),
+            ext: "pdf".to_string(),
+            ..Default::default()
+        },
+        ..App::default()
+    };
+    app.filter_extensions.insert("pdf".to_string());
+    assert!(app.has_active_filters());
+
+    let _ = super::commands::update(&mut app, super::Message::ClearFilters);
+    assert!(!app.has_active_filters());
+    assert_eq!(app.column_filters.active_count(), 0);
+    assert_eq!(app.filter_size, "");
+}
+
+#[test]
+fn keyboard_navigation_respects_table_column_filters_and_tab() {
+    let mut app = App {
+        active_tab: super::model::Tab::Settings,
+        results_view: super::model::ResultsView::Table,
+        results: vec![
+            sample_file_item("alpha.rs", "src/alpha.rs", "rs"),
+            sample_file_item("notes.md", "docs/notes.md", "md"),
+            sample_file_item("gamma.rs", "src/gamma.rs", "rs"),
+        ],
+        column_filters: super::model::ColumnFilters {
+            ext: "rs".to_string(),
+            ..Default::default()
+        },
+        selected_index: Some(0),
+        ..App::default()
+    };
+
+    // Ignored on Settings tab
+    let _ = super::commands::update(&mut app, super::Message::SelectNextResult);
+    assert_eq!(app.selected_index, Some(0));
+
+    // On Search tab, skips index 1 (md) and moves to index 2 (rs)
+    app.active_tab = super::model::Tab::Search;
+    assert_eq!(app.visible_result_indices(), vec![0, 2]);
+}
+
+#[test]
+fn preview_failed_clears_loading_spinner() {
+    let mut app = App {
+        is_loading_preview: true,
+        ..App::default()
+    };
+    let id = app
+        .active_preview_id
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let _ = super::commands::update(
+        &mut app,
+        super::Message::PreviewFailed(id, "read error".to_string()),
+    );
+    assert!(!app.is_loading_preview);
+    assert!(app.preview_result.is_none());
+    assert!(app.toast.is_some());
+}
+
+#[test]
+fn theme_changed_updates_settings_and_is_dark() {
+    let mut app = App::default();
+    let _ = super::commands::update(
+        &mut app,
+        super::Message::ThemeChanged(crate::settings::Theme::Dark),
+    );
+    assert_eq!(app.settings.theme, crate::settings::Theme::Dark);
+    assert!(app.is_dark);
+
+    let _ = super::commands::update(
+        &mut app,
+        super::Message::ThemeChanged(crate::settings::Theme::Light),
+    );
+    assert_eq!(app.settings.theme, crate::settings::Theme::Light);
+    assert!(!app.is_dark);
+}

@@ -78,8 +78,15 @@ pub enum Message {
     ToggleContextMenuDone(bool),
     ToggleContextMenuFailed(bool, String),
     ToggleGitignore(bool),
+    ToggleAutoIndexOnStartup(bool),
+    ToggleEnableOcr(bool),
     ToggleTheme,
+    SyncIndex,
+    CancelIndexing,
+    RequestRebuildIndex,
+    CancelRebuildConfirm,
     RebuildIndex,
+    IndexDefaultDocuments,
     RemoveIndexDir(usize),
     ExcludePatternAdded(String),
     RemoveExcludePattern(usize),
@@ -90,8 +97,14 @@ pub enum Message {
     // Lifecycle
     PollProgressResult(Option<ProgressEvent>),
     PreviewLoaded(usize, crate::models::PreviewResult),
+    PreviewFailed(usize, String),
     IndexRebuilt,
     StatusUpdate(String),
+    ShowToast(String),
+    DismissToast(u64),
+    UpdateAvailable(String),
+    DismissUpdate,
+    OpenReleasesPage,
     // Pinned
     PinFile(String),
     UnpinFile(String),
@@ -105,7 +118,10 @@ pub enum Message {
     SortColumnClicked(SortBy),
     ExportResults(String), // format: "csv" or "json"
     WindowIdCaptured(iced::window::Id),
+    WindowFocused(iced::window::Id),
     WindowUnfocused(iced::window::Id),
+    ActivateWindow(Option<String>),
+    HotkeyRegistrationFailed(Option<String>),
     /// The user asked to close the window. Honoured only when
     /// `minimize_to_tray` is off, or turned into a minimize when it is on.
     WindowCloseRequested(iced::window::Id),
@@ -149,6 +165,26 @@ impl PartialEq for SubscriptionData {
 }
 
 impl Eq for SubscriptionData {}
+
+/// Subscription identity for the single-instance activation stream.
+#[derive(Debug, Clone)]
+pub struct ActivationSubscriptionData {
+    pub rx: flume::Receiver<Option<String>>,
+}
+
+impl Hash for ActivationSubscriptionData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        1u8.hash(state);
+    }
+}
+
+impl PartialEq for ActivationSubscriptionData {
+    fn eq(&self, other: &Self) -> bool {
+        self.rx.same_channel(&other.rx)
+    }
+}
+
+impl Eq for ActivationSubscriptionData {}
 
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
@@ -216,9 +252,17 @@ pub struct App {
     #[allow(dead_code)]
     pub(crate) tray_icon: Option<tray_icon::TrayIcon>,
     pub(crate) window_id: Option<iced::window::Id>,
+    pub(crate) window_focused: bool,
+    pub(crate) window_minimized: bool,
     pub(crate) progress_rx: Option<flume::Receiver<ProgressEvent>>,
+    pub(crate) activation_rx: Option<flume::Receiver<Option<String>>>,
     pub(crate) active_search_id: Arc<AtomicUsize>,
     pub(crate) active_preview_id: Arc<AtomicUsize>,
+    pub(crate) confirm_rebuild: bool,
+    pub(crate) hotkey_warning: Option<String>,
+    pub(crate) toast: Option<(String, u64)>,
+    pub(crate) toast_seq: u64,
+    pub(crate) update_available: Option<String>,
 }
 
 impl Default for App {
@@ -267,9 +311,17 @@ impl Default for App {
             is_loading_preview: false,
             tray_icon: None,
             window_id: None,
+            window_focused: true,
+            window_minimized: false,
             progress_rx: None,
+            activation_rx: None,
             active_search_id: Arc::new(AtomicUsize::new(0)),
             active_preview_id: Arc::new(AtomicUsize::new(0)),
+            confirm_rebuild: false,
+            hotkey_warning: None,
+            toast: None,
+            toast_seq: 0,
+            update_available: None,
         }
     }
 }
@@ -279,6 +331,7 @@ impl App {
     pub(super) fn new(
         state: Result<Arc<AppState>, String>,
         progress_rx: Option<flume::Receiver<ProgressEvent>>,
+        activation_rx: Option<flume::Receiver<Option<String>>>,
         initial_dir: Option<String>,
     ) -> Self {
         match state {
@@ -301,6 +354,7 @@ impl App {
                     index_size,
                     is_dark,
                     progress_rx,
+                    activation_rx,
                     ..Default::default()
                 };
 
@@ -338,6 +392,7 @@ impl App {
             Err(e) => Self {
                 error: Some(e),
                 progress_rx,
+                activation_rx,
                 ..Default::default()
             },
         }
@@ -441,8 +496,123 @@ impl App {
         }
     }
 
+    /// Shows a transient toast notification that auto-dismisses after 2.5s.
+    pub(super) fn show_toast(&mut self, msg: impl Into<String>) -> Task<Message> {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.toast = Some((msg.into(), seq));
+        Task::future(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            Message::DismissToast(seq)
+        })
+    }
+
+    /// Returns the indices of `self.results` currently visible after applying
+    /// inline column filters in Table view.
+    #[must_use]
+    pub fn visible_result_indices(&self) -> Vec<usize> {
+        if self.results_view == ResultsView::Table {
+            self.results
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| self.column_filters.matches(r))
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            (0..self.results.len()).collect()
+        }
+    }
+
+    /// Returns `true` when any search filter (extension, size, date, or column) is active.
+    #[must_use]
+    pub fn has_active_filters(&self) -> bool {
+        self.active_filter_count() > 0
+    }
+
+    /// Total count of active filters across sidebar and inline table columns.
+    #[must_use]
+    pub fn active_filter_count(&self) -> usize {
+        let mut count = self.filter_extensions.len();
+        if !self.filter_extension.trim().is_empty() {
+            count += 1;
+        }
+        if !self.min_size.trim().is_empty() || !self.max_size.trim().is_empty() {
+            count += 1;
+        }
+        if !self.filter_size.trim().is_empty() {
+            count += 1;
+        }
+        if self.date_filter != DateFilter::Anytime {
+            count += 1;
+        }
+        count + self.column_filters.active_count()
+    }
+
+    /// Loads the preview for `self.selected_index` when the preview panel is enabled.
+    pub(super) fn load_preview_for_selected(&mut self) -> Task<Message> {
+        if !self.settings.show_preview_panel {
+            return Task::none();
+        }
+        let Some(item) = self
+            .selected_index
+            .and_then(|idx| self.results.get(idx))
+            .cloned()
+        else {
+            self.preview_result = None;
+            self.is_loading_preview = false;
+            return Task::none();
+        };
+        let Some(state) = &self.state else {
+            return Task::none();
+        };
+
+        let query = self.search_query.clone();
+        let is_dark = self.is_dark;
+        let state = state.clone();
+        self.is_loading_preview = true;
+        let next_preview_id = self.active_preview_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let active_preview_id = self.active_preview_id.clone();
+
+        Task::future(async move {
+            match crate::commands::get_file_preview_highlighted_internal(
+                item.path, query, is_dark, &state,
+            )
+            .await
+            {
+                Ok(preview) => {
+                    if active_preview_id.load(Ordering::Relaxed) == next_preview_id {
+                        Message::PreviewLoaded(next_preview_id, preview)
+                    } else {
+                        Message::NoOp
+                    }
+                }
+                Err(e) => {
+                    if active_preview_id.load(Ordering::Relaxed) == next_preview_id {
+                        Message::PreviewFailed(next_preview_id, e)
+                    } else {
+                        Message::NoOp
+                    }
+                }
+            }
+        })
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) fn perform_search(&mut self, debounce: bool) -> Task<Message> {
+        self.search_error = None;
+
+        if self.search_query.trim().is_empty() && !self.has_active_filters() {
+            self.is_searching = false;
+            self.results.clear();
+            self.preview_result = None;
+            self.selected_index = None;
+            self.is_loading_preview = false;
+            self.search_id += 1;
+            self.active_search_id
+                .store(self.search_id, Ordering::Relaxed);
+            return Task::none();
+        }
+
         let state = match &self.state {
             Some(s) => s.clone(),
             None => return Task::none(),
@@ -514,8 +684,6 @@ impl App {
         };
 
         self.is_searching = true;
-        self.results.clear();
-        self.preview_result = None;
         self.search_id += 1;
         let current_search_id = self.search_id;
         self.active_search_id

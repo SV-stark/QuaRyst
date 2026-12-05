@@ -40,7 +40,8 @@ mod tests;
 pub use commands::update;
 pub use model::{
     ContextMenuState, DOUBLE_CLICK_WINDOW, DateFilter, FileItem, LastClick, SearchMode, SortBy,
-    Tab, format_date, format_size, get_progress_subscription_id, get_search_input_id,
+    Tab, format_date, format_size, get_progress_subscription_id, get_results_scrollable_id,
+    get_search_input_id,
 };
 pub use run::{app_title, run_ui, view};
 pub use state::{App, Message, SubscriptionData, app_theme};

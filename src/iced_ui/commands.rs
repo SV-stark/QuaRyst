@@ -8,12 +8,11 @@
 
 use super::Message;
 use super::model::{
-    ColumnFilterField, ContextMenuState, DateFilter, LastClick, SearchMode, SortBy, Tab,
-    get_search_input_id,
+    ColumnFilterField, ColumnFilters, ContextMenuState, DateFilter, LastClick, ResultsView,
+    SearchMode, SortBy, Tab, get_results_scrollable_id, get_search_input_id,
 };
 use super::state::App;
 use super::theme;
-use crate::commands::get_file_preview_highlighted_internal;
 use crate::settings::AppSettings;
 use iced::Task;
 use std::sync::atomic::Ordering;
@@ -66,7 +65,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.results = results;
                 app.sort_results();
                 app.is_searching = false;
-                app.selected_index = None;
+                let first = app.visible_result_indices().first().copied();
+                app.selected_index = first;
+                if first.is_some() {
+                    return app.load_preview_for_selected();
+                }
+                app.preview_result = None;
+                app.is_loading_preview = false;
             }
             Task::none()
         }
@@ -118,10 +123,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             // being handled (a new search replacing the list, or results being
             // cleared). Indexing into it unchecked is a panic, and the release
             // profile aborts on panic.
-            let Some(item) = app.results.get(idx).cloned() else {
+            if idx >= app.results.len() {
                 tracing::debug!("Ignoring selection of out-of-range result {idx}");
                 return Task::none();
-            };
+            }
             app.selected_index = Some(idx);
 
             // Pair the press with the previous one to detect a double-click.
@@ -144,35 +149,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 return app.run_double_click_action();
             }
 
-            if app.settings.show_preview_panel {
-                let query = app.search_query.clone();
-                if let Some(state) = &app.state {
-                    let state = state.clone();
-                    app.is_loading_preview = true;
-                    let next_preview_id = app.active_preview_id.fetch_add(1, Ordering::Relaxed) + 1;
-                    let active_preview_id = app.active_preview_id.clone();
-                    return Task::future(async move {
-                        match get_file_preview_highlighted_internal(item.path, query, &state).await
-                        {
-                            Ok(preview) => {
-                                if active_preview_id.load(Ordering::Relaxed) == next_preview_id {
-                                    Message::PreviewLoaded(next_preview_id, preview)
-                                } else {
-                                    Message::NoOp
-                                }
-                            }
-                            Err(e) => {
-                                if active_preview_id.load(Ordering::Relaxed) == next_preview_id {
-                                    Message::StatusUpdate(format!("Preview error: {e}"))
-                                } else {
-                                    Message::NoOp
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-            Task::none()
+            app.load_preview_for_selected()
         }
         Message::ToggleResultSelection(path) => {
             if app.selected_paths.contains(&path) {
@@ -191,11 +168,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if paths.is_empty() {
                 return Task::none();
             }
+            let count = paths.len();
             let text = paths.join("\n");
-            if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
-                tracing::warn!("Clipboard write failed: {e}");
+            match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+                Ok(()) => app.show_toast(format!("Copied {count} paths")),
+                Err(e) => {
+                    tracing::warn!("Clipboard write failed: {e}");
+                    app.show_toast(format!("Clipboard failed: {e}"))
+                }
             }
-            Task::none()
         }
         Message::OpenSelectedFiles => {
             for path in &app.selected_paths {
@@ -213,6 +194,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if id == app.active_preview_id.load(Ordering::Relaxed) {
                 app.preview_result = Some(preview);
                 app.is_loading_preview = false;
+            }
+            Task::none()
+        }
+        Message::PreviewFailed(id, err) => {
+            if id == app.active_preview_id.load(Ordering::Relaxed) {
+                app.preview_result = None;
+                app.is_loading_preview = false;
+                return app.show_toast(format!("Preview unavailable: {err}"));
             }
             Task::none()
         }
@@ -253,6 +242,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             iced::widget::operation::focus(get_search_input_id())
         }
         Message::Escape => {
+            if app.active_tab == Tab::Settings {
+                app.active_tab = Tab::Search;
+                app.commit_text_inputs();
+                return app.save_settings();
+            }
             // Dismiss in priority order: open menu, then selection, then query.
             // The first two only mutate state, so they share a branch.
             if app.context_menu.take().is_some() || app.selected_index.take().is_some() {
@@ -283,21 +277,30 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
 
         Message::OpenFile(path) => Task::perform(
             async move {
-                let _ = opener::open(std::path::Path::new(&path));
+                match opener::open(std::path::Path::new(&path)) {
+                    Ok(()) => Message::NoOp,
+                    Err(e) => Message::ShowToast(format!("Could not open file: {e}")),
+                }
             },
-            |()| Message::NoOp,
+            Message::from,
         ),
         Message::OpenFolder(path) => Task::perform(
             async move {
-                let _ = crate::commands::open_folder_internal(&path);
+                match crate::commands::open_folder_internal(&path) {
+                    Ok(()) => Message::NoOp,
+                    Err(e) => Message::ShowToast(format!("Could not reveal folder: {e}")),
+                }
             },
-            |()| Message::NoOp,
+            Message::from,
         ),
         Message::CopyPath(path) => Task::perform(
             async move {
-                let _ = crate::commands::copy_to_clipboard_internal(&path);
+                match crate::commands::copy_to_clipboard_internal(&path) {
+                    Ok(()) => Message::ShowToast("Path copied to clipboard".to_string()),
+                    Err(e) => Message::ShowToast(format!("Could not copy path: {e}")),
+                }
             },
-            |()| Message::NoOp,
+            Message::from,
         ),
         Message::FilterExtensionChanged(ext) => {
             app.filter_extension = ext;
@@ -365,7 +368,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.filter_extensions.clear();
             app.min_size.clear();
             app.max_size.clear();
+            app.filter_size.clear();
             app.date_filter = DateFilter::Anytime;
+            app.column_filters = ColumnFilters::default();
             app.perform_search(false)
         }
         Message::MaxResultsChanged(s) => {
@@ -498,6 +503,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.settings.use_gitignore = b;
             app.save_settings()
         }
+        Message::ToggleAutoIndexOnStartup(b) => {
+            app.settings.auto_index_on_startup = b;
+            app.save_settings()
+        }
+        Message::ToggleEnableOcr(b) => {
+            app.settings.enable_ocr = b;
+            app.save_settings()
+        }
         Message::ToggleTheme => {
             // Cycle System -> Light -> Dark -> System, so `Theme::Auto` is
             // reachable again. The old two-way flip overwrote the stored value
@@ -511,7 +524,51 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.is_dark = app.resolve_is_dark();
             app.save_settings()
         }
+        Message::SyncIndex => {
+            if app.settings.index_dirs.is_empty() {
+                return Task::none();
+            }
+            if let Some(state) = &app.state {
+                let state = state.clone();
+                let dirs: Vec<std::path::PathBuf> = app
+                    .settings
+                    .index_dirs
+                    .iter()
+                    .map(std::path::PathBuf::from)
+                    .collect();
+                app.rebuild_progress = Some(0.0);
+                app.rebuild_status = Some("Syncing index...".to_string());
+                return Task::future(async move {
+                    match state.start_indexing_dirs(dirs).await {
+                        Ok(rx) => {
+                            let _ = rx.await;
+                        }
+                        Err(e) => tracing::error!("Failed to start index sync: {e}"),
+                    }
+                    Message::IndexRebuilt
+                });
+            }
+            Task::none()
+        }
+        Message::CancelIndexing => {
+            if let Some(state) = &app.state {
+                state.cancel_indexing();
+            }
+            app.rebuild_progress = None;
+            app.rebuild_status = None;
+            app.rebuild_eta = None;
+            app.show_toast("Indexing cancelled")
+        }
+        Message::RequestRebuildIndex => {
+            app.confirm_rebuild = true;
+            Task::none()
+        }
+        Message::CancelRebuildConfirm => {
+            app.confirm_rebuild = false;
+            Task::none()
+        }
         Message::RebuildIndex => {
+            app.confirm_rebuild = false;
             if let Some(state) = &app.state {
                 let state = state.clone();
                 let index_dirs = app.settings.index_dirs.clone();
@@ -535,28 +592,56 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                         tracing::error!("Failed to clear filename index: {e}");
                     }
 
-                    let dirs_to_scan = if index_dirs.is_empty() {
+                    let dirs_to_scan: Vec<std::path::PathBuf> = if index_dirs.is_empty() {
                         crate::commands::get_home_dir_internal()
                             .ok()
                             .into_iter()
-                            .collect::<Vec<String>>()
+                            .map(std::path::PathBuf::from)
+                            .collect()
                     } else {
                         index_dirs
+                            .into_iter()
+                            .map(std::path::PathBuf::from)
+                            .collect()
                     };
 
-                    // Route through `start_indexing` so the run is cancellable,
-                    // tracked, and honours the user's exclude patterns. Scanning
-                    // the directories sequentially keeps progress reporting
-                    // meaningful instead of interleaving several scans.
-                    for dir in dirs_to_scan {
-                        if let Err(e) = state.start_indexing(std::path::PathBuf::from(&dir)).await {
-                            tracing::error!("Failed to start indexing {dir}: {e}");
+                    match state.start_indexing_dirs(dirs_to_scan).await {
+                        Ok(rx) => {
+                            let _ = rx.await;
                         }
+                        Err(e) => tracing::error!("Failed to start index rebuild: {e}"),
                     }
                     Message::IndexRebuilt
                 });
             }
             Task::none()
+        }
+        Message::IndexDefaultDocuments => {
+            let Some(dir) = dirs::document_dir().or_else(dirs::home_dir) else {
+                return app.show_toast("Could not locate Documents folder");
+            };
+            let path = dir.to_string_lossy().to_string();
+            if app.settings.index_dirs.contains(&path) {
+                return app.show_toast("Documents folder is already indexed");
+            }
+            app.settings.index_dirs.push(path);
+            let save_task = app.save_settings();
+            if let Some(state) = &app.state {
+                let state = state.clone();
+                app.rebuild_progress = Some(0.0);
+                app.rebuild_status = Some("Indexing Documents...".to_string());
+                let scan_task = Task::future(async move {
+                    match state.start_indexing_dirs(vec![dir]).await {
+                        Ok(rx) => {
+                            let _ = rx.await;
+                        }
+                        Err(e) => tracing::error!("Failed to index Documents: {e}"),
+                    }
+                    Message::IndexRebuilt
+                });
+                return Task::batch(vec![save_task, scan_task]);
+            }
+            save_task
         }
         Message::ExcludePatternAdded(p) => {
             if !p.is_empty() && !app.settings.exclude_patterns.contains(&p) {
@@ -572,7 +657,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             }
         }
-        Message::SaveSettings => app.save_settings(),
+        Message::SaveSettings => {
+            let save = app.save_settings();
+            let toast = app.show_toast("Settings saved");
+            Task::batch(vec![save, toast])
+        }
         Message::ResetSettings => {
             app.settings = AppSettings::default();
             // Drafts are seeded from the settings they belong to; leaving them
@@ -590,9 +679,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             theme::set_text_scale(app.settings.font_size);
             app.is_dark = app.resolve_is_dark();
             app.error = None;
-            // Persist and reconfigure the live watcher; previously this only
-            // mutated in-memory state and was lost on restart.
-            app.save_settings()
+            let save = app.save_settings();
+            let toast = app.show_toast("Settings reset to defaults");
+            Task::batch(vec![save, toast])
         }
         Message::ThemeChanged(t) => {
             app.settings.theme = t;
@@ -672,30 +761,107 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.rebuild_eta = None;
             Task::none()
         }
-        Message::StatusUpdate(s) => {
-            app.rebuild_status = Some(s);
+        Message::StatusUpdate(s) | Message::ShowToast(s) => app.show_toast(s),
+        Message::DismissToast(seq) => {
+            if app.toast.as_ref().is_some_and(|(_, id)| *id == seq) {
+                app.toast = None;
+            }
             Task::none()
         }
+        Message::UpdateAvailable(ver) => {
+            app.update_available = Some(ver);
+            Task::none()
+        }
+        Message::DismissUpdate => {
+            app.update_available = None;
+            Task::none()
+        }
+        Message::OpenReleasesPage => Task::perform(
+            async {
+                let _ = opener::open("https://github.com/SV-stark/QuaRyst/releases");
+            },
+            |()| Message::NoOp,
+        ),
         Message::WindowIdCaptured(id) => {
             if app.window_id.is_none() {
                 app.window_id = Some(id);
             }
             Task::none()
         }
-        Message::WindowUnfocused(id) => iced::window::minimize(id, true),
+        Message::WindowFocused(id) => {
+            app.window_id = Some(id);
+            app.window_focused = true;
+            app.window_minimized = false;
+            Task::none()
+        }
+        Message::WindowUnfocused(_) => {
+            app.window_focused = false;
+            Task::none()
+        }
         Message::WindowCloseRequested(id) => {
             // With the tray enabled, closing the window hides it instead of
             // quitting. Without a tray there would be no way back, so the close
             // proceeds.
             if app.settings.minimize_to_tray && app.tray_icon.is_some() {
+                app.window_minimized = true;
+                app.window_focused = false;
                 iced::window::minimize(id, true)
             } else {
                 iced::window::close(id)
             }
         }
-        Message::ToggleWindow | Message::RestoreWindow => app
-            .window_id
-            .map_or_else(Task::none, |id| iced::window::minimize(id, false)),
+        Message::ToggleWindow => {
+            let Some(id) = app.window_id else {
+                return Task::none();
+            };
+            if app.window_focused && !app.window_minimized {
+                app.window_minimized = true;
+                app.window_focused = false;
+                iced::window::minimize(id, true)
+            } else {
+                app.window_minimized = false;
+                app.window_focused = true;
+                Task::batch(vec![
+                    iced::window::minimize(id, false),
+                    iced::window::gain_focus(id),
+                    Task::done(Message::FocusSearch),
+                ])
+            }
+        }
+        Message::RestoreWindow => {
+            app.window_minimized = false;
+            app.window_focused = true;
+            app.window_id.map_or_else(
+                || Task::done(Message::FocusSearch),
+                |id| {
+                    Task::batch(vec![
+                        iced::window::minimize(id, false),
+                        iced::window::gain_focus(id),
+                        Task::done(Message::FocusSearch),
+                    ])
+                },
+            )
+        }
+        Message::ActivateWindow(initial_dir) => {
+            app.window_minimized = false;
+            app.window_focused = true;
+            app.active_tab = Tab::Search;
+            let mut tasks = Vec::new();
+            if let Some(id) = app.window_id {
+                tasks.push(iced::window::minimize(id, false));
+                tasks.push(iced::window::gain_focus(id));
+            }
+            tasks.push(Task::done(Message::FocusSearch));
+            if let Some(dir) = initial_dir {
+                app.search_query = format!("path:\"{dir}\" ");
+                tasks.push(app.perform_search(false));
+            }
+            Task::batch(tasks)
+        }
+        Message::HotkeyRegistrationFailed(warning) => {
+            app.hotkey_warning = warning;
+            Task::none()
+        }
         Message::DismissError => {
             app.error = None;
             app.search_error = None;
@@ -719,40 +885,58 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     .map_or_else(|| dropped.clone(), std::path::Path::to_path_buf)
             };
             let path = dir.to_string_lossy().to_string();
-            if dir.is_dir() && !app.settings.index_dirs.contains(&path) {
-                app.settings.index_dirs.push(path.clone());
-                if let Some(state) = &app.state {
-                    let state = state.clone();
-                    let save_task = app.save_settings();
-                    let scan_task = Task::future(async move {
-                        if let Err(e) = state.start_indexing(std::path::PathBuf::from(path)).await {
-                            tracing::error!("Failed to start indexing dropped folder: {e}");
+            if !dir.is_dir() {
+                return Task::none();
+            }
+            if app.settings.index_dirs.contains(&path) {
+                return app.show_toast("Folder is already indexed");
+            }
+            app.settings.index_dirs.push(path.clone());
+            if let Some(state) = &app.state {
+                let state = state.clone();
+                app.rebuild_progress = Some(0.0);
+                app.rebuild_status = Some("Indexing folder...".to_string());
+                let save_task = app.save_settings();
+                let scan_task = Task::future(async move {
+                    match state
+                        .start_indexing_dirs(vec![std::path::PathBuf::from(path)])
+                        .await
+                    {
+                        Ok(rx) => {
+                            let _ = rx.await;
                         }
-                        Message::IndexRebuilt
-                    });
-                    return Task::batch(vec![save_task, scan_task]);
-                }
+                        Err(e) => tracing::error!("Failed to start indexing dropped folder: {e}"),
+                    }
+                    Message::IndexRebuilt
+                });
+                return Task::batch(vec![save_task, scan_task]);
             }
             Task::none()
         }
         Message::FolderPicked(Some(path)) => {
-            if !app.settings.index_dirs.contains(&path) {
-                app.settings.index_dirs.push(path.clone());
-                if let Some(state) = &app.state {
-                    let state = state.clone();
-                    let path_clone = path;
-                    let save_task = app.save_settings();
-                    let scan_task = Task::future(async move {
-                        if let Err(e) = state
-                            .start_indexing(std::path::PathBuf::from(path_clone))
-                            .await
-                        {
-                            tracing::error!("Failed to start indexing: {e}");
+            if app.settings.index_dirs.contains(&path) {
+                return app.show_toast("Folder is already indexed");
+            }
+            app.settings.index_dirs.push(path.clone());
+            if let Some(state) = &app.state {
+                let state = state.clone();
+                let path_clone = path;
+                app.rebuild_progress = Some(0.0);
+                app.rebuild_status = Some("Indexing folder...".to_string());
+                let save_task = app.save_settings();
+                let scan_task = Task::future(async move {
+                    match state
+                        .start_indexing_dirs(vec![std::path::PathBuf::from(path_clone)])
+                        .await
+                    {
+                        Ok(rx) => {
+                            let _ = rx.await;
                         }
-                        Message::IndexRebuilt
-                    });
-                    return Task::batch(vec![save_task, scan_task]);
-                }
+                        Err(e) => tracing::error!("Failed to start indexing: {e}"),
+                    }
+                    Message::IndexRebuilt
+                });
+                return Task::batch(vec![save_task, scan_task]);
             }
             Task::none()
         }
@@ -809,38 +993,70 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             })
         }
         Message::SelectPreviousResult => {
-            if !app.results.is_empty() {
-                let next_idx = match app.selected_index {
-                    Some(idx) => {
-                        if idx == 0 {
-                            app.results.len() - 1
-                        } else {
-                            idx - 1
-                        }
-                    }
-                    None => 0,
-                };
-                return Task::done(Message::ResultSelected(next_idx));
+            if app.active_tab != Tab::Search {
+                return Task::none();
             }
-            Task::none()
+            let visible = app.visible_result_indices();
+            if visible.is_empty() {
+                return Task::none();
+            }
+            let next_pos = match app
+                .selected_index
+                .and_then(|sel| visible.iter().position(|&i| i == sel))
+            {
+                Some(0) => visible.len() - 1,
+                Some(pos) => pos - 1,
+                None => 0,
+            };
+            let next_idx = visible[next_pos];
+            let row_height = if app.results_view == ResultsView::Table {
+                32.0
+            } else {
+                120.0
+            };
+            let scroll = iced::widget::operation::scroll_to(
+                get_results_scrollable_id(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: 0.0,
+                    y: (next_pos as f32) * row_height,
+                },
+            );
+            Task::batch(vec![Task::done(Message::ResultSelected(next_idx)), scroll])
         }
         Message::SelectNextResult => {
-            if !app.results.is_empty() {
-                let next_idx = match app.selected_index {
-                    Some(idx) => {
-                        if idx == app.results.len() - 1 {
-                            0
-                        } else {
-                            idx + 1
-                        }
-                    }
-                    None => 0,
-                };
-                return Task::done(Message::ResultSelected(next_idx));
+            if app.active_tab != Tab::Search {
+                return Task::none();
             }
-            Task::none()
+            let visible = app.visible_result_indices();
+            if visible.is_empty() {
+                return Task::none();
+            }
+            let next_pos = match app
+                .selected_index
+                .and_then(|sel| visible.iter().position(|&i| i == sel))
+            {
+                Some(pos) if pos + 1 < visible.len() => pos + 1,
+                _ => 0,
+            };
+            let next_idx = visible[next_pos];
+            let row_height = if app.results_view == ResultsView::Table {
+                32.0
+            } else {
+                120.0
+            };
+            let scroll = iced::widget::operation::scroll_to(
+                get_results_scrollable_id(),
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: 0.0,
+                    y: (next_pos as f32) * row_height,
+                },
+            );
+            Task::batch(vec![Task::done(Message::ResultSelected(next_idx)), scroll])
         }
         Message::OpenSelectedResult => {
+            if app.active_tab != Tab::Search {
+                return Task::none();
+            }
             app.context_menu = None;
             if let Some(idx) = app.selected_index
                 && idx < app.results.len()
@@ -851,6 +1067,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ShowSelectedInFolder => {
+            if app.active_tab != Tab::Search {
+                return Task::none();
+            }
             app.context_menu = None;
             if let Some(idx) = app.selected_index
                 && idx < app.results.len()
@@ -861,6 +1080,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::CopySelectedPath => {
+            if app.active_tab != Tab::Search {
+                return Task::none();
+            }
             app.context_menu = None;
             if let Some(idx) = app.selected_index
                 && idx < app.results.len()

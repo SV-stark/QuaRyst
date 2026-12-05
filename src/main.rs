@@ -56,24 +56,13 @@ fn prune_old_logs(log_dir: &std::path::Path) {
     }
 }
 
-fn spawn_update_checker() {
-    tokio::task::spawn_blocking(|| {
-        tracing::info!("Checking for updates...");
-        match quaryst::system::updater::check_for_updates() {
-            Ok(check) => {
-                if check.update_available {
-                    tracing::info!(
-                        "Update available: current={}, latest={}",
-                        check.current_version,
-                        check.latest_version
-                    );
-                } else {
-                    tracing::info!("Running latest version ({})", check.current_version);
-                }
-            }
-            Err(e) => tracing::warn!("Update check failed: {}", e),
-        }
-    });
+fn show_fatal_error(title: &str, description: &str) {
+    eprintln!("{title}: {description}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(title)
+        .set_description(description)
+        .show();
 }
 
 fn handle_cli(args: &[String]) {
@@ -170,12 +159,14 @@ fn try_lock_app<'a>(
         _ => {
             // Either the PID is dead (stale lock) or the file is unreadable.
             // Refuse to start rather than risk two writers on one index.
-            tracing::error!(
+            let msg = format!(
                 "Index lock at {} is held but the owning process is gone. \
                  Close any other QuaRyst instance, or delete the lock \
                  file if none is running, then try again.",
                 lock_path.display()
             );
+            tracing::error!("{msg}");
+            show_fatal_error("QuaRyst Lock Error", &msg);
             std::process::exit(1);
         }
     }
@@ -204,11 +195,13 @@ fn main() {
 
     let app_dir = quaryst::get_app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     if let Err(e) = std::fs::create_dir_all(&app_dir) {
-        eprintln!(
-            "Error: failed to create the data directory at {}.",
-            app_dir.display()
+        show_fatal_error(
+            "QuaRyst Startup Error",
+            &format!(
+                "Failed to create the data directory at {}.\n\nDetails: {e}",
+                app_dir.display()
+            ),
         );
-        eprintln!("Details: {e}");
         std::process::exit(1);
     }
 
@@ -227,11 +220,13 @@ fn main() {
     {
         Ok(file) => file,
         Err(e) => {
-            eprintln!(
-                "Error: Failed to open lock file at {}.",
-                lock_path.display()
+            show_fatal_error(
+                "QuaRyst Startup Error",
+                &format!(
+                    "Failed to open lock file at {}.\n\nDetails: {e}",
+                    lock_path.display()
+                ),
             );
-            eprintln!("Details: {e}");
             std::process::exit(1);
         }
     };
@@ -245,7 +240,8 @@ fn main() {
     let lock_guard = match try_lock_app(&mut lock, &lock_path) {
         Ok(guard) => guard,
         Err(LockFailure::AlreadyRunning) => {
-            info!("Another instance is already running; exiting");
+            info!("Another instance is already running; signalling it to activate");
+            let _ = quaryst::notify_existing_instance(&app_dir, initial_dir.as_deref());
             return;
         }
     };
@@ -260,13 +256,15 @@ fn main() {
         Ok(rt) => rt,
         Err(e) => {
             error!("Failed to create the async runtime: {e}");
+            show_fatal_error(
+                "QuaRyst Startup Error",
+                &format!("Failed to create the async runtime: {e}"),
+            );
             std::process::exit(1);
         }
     };
 
     let _guard = rt.enter();
-
-    spawn_update_checker();
 
     // Ctrl-C previously only set a flag whose log message promised
     // "committing index..." and then did nothing. The watcher and the USN journal
@@ -293,6 +291,7 @@ fn main() {
 
     if let Err(e) = result {
         error!("Application error: {e}");
+        show_fatal_error("QuaRyst Error", &format!("Application error: {e}"));
         std::process::exit(1);
     }
 }

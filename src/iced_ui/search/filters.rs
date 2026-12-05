@@ -12,6 +12,7 @@ use super::super::{App, DateFilter, Message, SearchMode, SortBy, theme};
 use crate::iced_ui::icons::load_icon_size;
 use iced::widget::{
     Space, TextInput, button, checkbox, column, container, mouse_area, row, scrollable, text,
+    tooltip,
 };
 use iced::{Alignment, Element, Font, Length, Padding, font};
 
@@ -36,22 +37,42 @@ fn sidebar_section<'a>(
     .into()
 }
 
-pub(super) fn collapsed_sidebar(_app: &App) -> Element<'_, Message> {
-    container(
-        column![
-            button(load_icon_size("filter", 18.0))
-                .on_press(Message::ToggleSidebar)
-                .style(theme::ghost_button())
-                .padding(Padding::new(12.0)),
-        ]
-        .spacing(16)
-        .padding(Padding::new(4.0))
-        .align_x(Alignment::Center),
-    )
-    .style(theme::sidebar_container)
-    .height(Length::Fill)
-    .width(Length::Fixed(56.0))
-    .into()
+pub(super) fn collapsed_sidebar(app: &App) -> Element<'_, Message> {
+    let active_count = app.active_filter_count();
+    let mut col = column![tooltip(
+        button(load_icon_size("filter", 18.0))
+            .on_press(Message::ToggleSidebar)
+            .style(theme::ghost_button())
+            .padding(Padding::new(12.0)),
+        container(text("Expand Filters").size(theme::fs(11.0)))
+            .padding(Padding::from([4, 8]))
+            .style(theme::badge_container),
+        tooltip::Position::Right,
+    ),]
+    .spacing(8)
+    .padding(Padding::new(4.0))
+    .align_x(Alignment::Center);
+
+    if active_count > 0 {
+        col = col.push(
+            container(
+                text(format!("{active_count}"))
+                    .size(theme::fs(10.0))
+                    .font(Font {
+                        weight: font::Weight::Bold,
+                        ..Font::default()
+                    }),
+            )
+            .padding(Padding::from([2, 7]))
+            .style(theme::accent_badge_container),
+        );
+    }
+
+    container(col)
+        .style(theme::sidebar_container)
+        .height(Length::Fill)
+        .width(Length::Fixed(56.0))
+        .into()
 }
 
 pub(super) fn left_sidebar(app: &App) -> Element<'_, Message> {
@@ -62,10 +83,16 @@ pub(super) fn left_sidebar(app: &App) -> Element<'_, Message> {
             ..Font::default()
         }),
         Space::new().width(Length::Fill),
-        button(load_icon_size("chevron-left", 16.0))
-            .on_press(Message::ToggleSidebar)
-            .style(theme::ghost_button())
-            .padding(Padding::new(6.0))
+        tooltip(
+            button(load_icon_size("chevron-left", 16.0))
+                .on_press(Message::ToggleSidebar)
+                .style(theme::ghost_button())
+                .padding(Padding::new(6.0)),
+            container(text("Collapse Filters").size(theme::fs(11.0)))
+                .padding(Padding::from([4, 8]))
+                .style(theme::badge_container),
+            tooltip::Position::Right,
+        )
     ]
     .align_y(Alignment::Center)
     .spacing(8);
@@ -364,7 +391,7 @@ fn date_filter_button<'a>(label: &'a str, filter: DateFilter, app: &App) -> Elem
 }
 
 pub(super) fn filter_chips(app: &App) -> Element<'_, Message> {
-    if app.filter_extensions.is_empty() {
+    if !app.has_active_filters() {
         return Space::new().height(0).into();
     }
 
@@ -402,6 +429,65 @@ pub(super) fn filter_chips(app: &App) -> Element<'_, Message> {
             .style(|t| theme::file_badge_container(t, Some(ext))),
         );
     }
+
+    if app.date_filter != DateFilter::Anytime {
+        chips_row = chips_row.push(
+            container(
+                row![
+                    text(format!("Modified: {}", app.date_filter)).size(theme::fs(11.0)),
+                    mouse_area(load_icon_size("x", 12.0))
+                        .on_press(Message::DateFilterChanged(DateFilter::Anytime)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([3, 8]))
+            .style(theme::badge_container),
+        );
+    }
+
+    if !app.min_size.trim().is_empty() || !app.max_size.trim().is_empty() {
+        let min_lbl = if app.min_size.trim().is_empty() {
+            "0"
+        } else {
+            app.min_size.trim()
+        };
+        let max_lbl = if app.max_size.trim().is_empty() {
+            "∞"
+        } else {
+            app.max_size.trim()
+        };
+        chips_row = chips_row.push(
+            container(
+                row![
+                    text(format!("Size: {min_lbl}–{max_lbl} {}", app.size_unit))
+                        .size(theme::fs(11.0)),
+                    mouse_area(load_icon_size("x", 12.0))
+                        .on_press(Message::MinSizeChanged(String::new())),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([3, 8]))
+            .style(theme::badge_container),
+        );
+    }
+
+    let col_count = app.column_filters.active_count();
+    if col_count > 0 {
+        chips_row = chips_row.push(
+            container(text(format!("{col_count} column filter(s)")).size(theme::fs(11.0)))
+                .padding(Padding::from([3, 8]))
+                .style(theme::badge_container),
+        );
+    }
+
+    chips_row = chips_row.push(Space::new().width(Length::Fill)).push(
+        button(text("Clear all").size(theme::fs(11.0)))
+            .on_press(Message::ClearFilters)
+            .style(theme::ghost_button())
+            .padding(Padding::from([2, 8])),
+    );
 
     container(chips_row)
         .width(Length::Fill)

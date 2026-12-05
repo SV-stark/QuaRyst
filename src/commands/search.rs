@@ -246,6 +246,7 @@ fn highlight_search_matches(
 pub async fn get_file_preview_highlighted_internal(
     path: String,
     query: String,
+    is_dark: bool,
     state: &Arc<AppState>,
 ) -> Result<PreviewResult, String> {
     use crate::indexer::query_parser::extract_highlight_terms;
@@ -258,6 +259,11 @@ pub async fn get_file_preview_highlighted_internal(
 
     let elements_clone = elements.clone();
     let matched_terms_clone = matched_terms.clone();
+    let syntax_theme = if is_dark {
+        iced_highlighter::Theme::Base16Ocean
+    } else {
+        iced_highlighter::Theme::InspiredGitHub
+    };
 
     let highlighted_elements = tokio::task::spawn_blocking(move || {
         let mut final_elements = Vec::new();
@@ -273,7 +279,7 @@ pub async fn get_file_preview_highlighted_internal(
                     .unwrap_or("txt");
                 let mut highlighter =
                     iced_highlighter::Highlighter::new(&iced_highlighter::Settings {
-                        theme: iced_highlighter::Theme::Base16Ocean,
+                        theme: syntax_theme,
                         token: extension.to_string(),
                     });
                 for line in content.lines() {

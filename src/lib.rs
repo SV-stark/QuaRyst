@@ -166,6 +166,7 @@ pub fn setup_app() -> std::result::Result<
 ///
 /// Returns a `FlashError` if the GUI fails to initialize or run.
 pub fn run_ui(initial_dir: Option<String>) -> std::result::Result<(), FlashError> {
+    let (activate_tx, activate_rx) = flume::bounded(8);
     let (state_res, rx) = match setup_app() {
         Ok((state, rx)) => {
             // The MCP server reuses the IPC token: it is already per-user and
@@ -175,11 +176,16 @@ pub fn run_ui(initial_dir: Option<String>) -> std::result::Result<(), FlashError
             match read_ipc_token() {
                 Ok(token) => {
                     let mcp_state = Arc::clone(&state);
+                    let mcp_token = token.clone();
                     // Detached on purpose: `serve` runs for the life of the
                     // process, so awaiting it would stop the UI from starting.
                     tokio::spawn(async move {
-                        mcp::serve(mcp_state, token).await;
+                        mcp::serve(mcp_state, mcp_token).await;
                     });
+
+                    if let Ok(app_data_dir) = get_app_data_dir() {
+                        tokio::spawn(spawn_activation_listener(app_data_dir, token, activate_tx));
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -192,7 +198,100 @@ pub fn run_ui(initial_dir: Option<String>) -> std::result::Result<(), FlashError
         Err(e) => (Err(e.to_string()), flume::bounded(1).1),
     };
 
-    iced_ui::run_ui(&state_res, rx, initial_dir)
+    iced_ui::run_ui(&state_res, rx, Some(activate_rx), initial_dir)
+}
+
+/// Listens on loopback for activation pings from secondary instances so
+/// clicking the app icon or Explorer context menu restores the running window.
+async fn spawn_activation_listener(
+    app_data_dir: PathBuf,
+    token: String,
+    tx: flume::Sender<Option<String>>,
+) {
+    let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+        tracing::warn!("Could not bind single-instance activation listener");
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+
+    let port_path = app_data_dir.join("activate.port");
+    let _ = std::fs::write(&port_path, addr.port().to_string());
+
+    loop {
+        if is_shutting_down() {
+            break;
+        }
+        let Ok((socket, _)) = listener.accept().await else {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            continue;
+        };
+
+        let token = token.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+            let mut reader = BufReader::new(socket.take(4096));
+            let mut auth_line = String::new();
+            let read_auth = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                reader.read_line(&mut auth_line),
+            )
+            .await;
+            if !matches!(read_auth, Ok(Ok(_))) || auth_line.trim() != token {
+                return;
+            }
+
+            let mut dir_line = String::new();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                reader.read_line(&mut dir_line),
+            )
+            .await;
+            let dir = dir_line.trim();
+            let dir_opt = (!dir.is_empty()).then(|| dir.to_string());
+            let _ = tx.send_async(dir_opt).await;
+        });
+    }
+
+    let _ = std::fs::remove_file(port_path);
+}
+
+/// Signals an already-running `QuaRyst` instance to restore and focus its window.
+///
+/// Returns `true` if the signal was delivered.
+#[must_use]
+pub fn notify_existing_instance(app_data_dir: &std::path::Path, initial_dir: Option<&str>) -> bool {
+    use std::io::Write;
+    use std::net::{SocketAddr, TcpStream};
+
+    let Ok(port_str) = std::fs::read_to_string(app_data_dir.join("activate.port")) else {
+        return false;
+    };
+    let Ok(port) = port_str.trim().parse::<u16>() else {
+        return false;
+    };
+    let Ok(token) = std::fs::read_to_string(app_data_dir.join("ipc_token")) else {
+        return false;
+    };
+    let token = token.trim();
+    if token.is_empty() {
+        return false;
+    }
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500))
+    else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+
+    let payload = match initial_dir {
+        Some(dir) if !dir.trim().is_empty() => format!("{token}\n{dir}\n"),
+        _ => format!("{token}\n\n"),
+    };
+    stream.write_all(payload.as_bytes()).is_ok()
 }
 
 /// Reads the existing per-user IPC/MCP token from the app data directory.

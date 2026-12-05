@@ -31,8 +31,10 @@ pub(super) fn welcome_hero_view(app: &App) -> Element<'_, Message> {
         .spacing(16)
         .align_y(Alignment::Center),
         Space::new().height(Length::Fixed(24.0)),
+        onboarding_card(app),
         shortcut_and_feature_cards(),
         Space::new().height(Length::Fixed(20.0)),
+        pinned_files_card(app),
         recent_searches_card(app),
         Space::new().height(Length::Fixed(12.0)),
         // System Index Status Pill
@@ -62,6 +64,137 @@ pub(super) fn welcome_hero_view(app: &App) -> Element<'_, Message> {
         .center_y(Length::Fill)
         .width(Length::Fill)
         .into()
+}
+
+fn onboarding_card(app: &App) -> Element<'_, Message> {
+    if app.files_indexed > 0 || app.rebuild_progress.is_some() {
+        return Space::new().height(0).into();
+    }
+
+    container(
+        column![
+            row![
+                load_icon_size("folder-open", 18.0),
+                text("Get Started — Index Your Files")
+                    .size(theme::fs(15.0))
+                    .font(Font {
+                        weight: font::Weight::Bold,
+                        ..Font::default()
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text("Choose a folder to index, or start with your Documents folder. You can also drag and drop any folder onto this window.")
+                .size(theme::fs(12.0))
+                .style(theme::muted_text_style()),
+            row![
+                button(
+                    row![
+                        load_icon_size("plus", 14.0),
+                        text("Add Folder to Index").size(theme::fs(12.0)).font(Font {
+                            weight: font::Weight::Bold,
+                            ..Font::default()
+                        }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::AddFolder)
+                .padding(Padding::from([8, 16]))
+                .style(theme::primary_button()),
+                button(
+                    row![
+                        load_icon_size("folder", 14.0),
+                        text("Index My Documents").size(theme::fs(12.0)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::IndexDefaultDocuments)
+                .padding(Padding::from([8, 16]))
+                .style(theme::secondary_button()),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    )
+    .padding(18)
+    .style(theme::padded_card_container)
+    .width(Length::Fill)
+    .into()
+}
+
+/// Pinned files ("Quick Access") saved via the right-click context menu.
+fn pinned_files_card(app: &App) -> Element<'_, Message> {
+    if app.settings.pinned_files.is_empty() {
+        return Space::new().height(0).into();
+    }
+
+    let mut rows = column![].spacing(6);
+    for path in &app.settings.pinned_files {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path)
+            .to_string();
+        rows = rows.push(
+            row![
+                button(
+                    row![
+                        load_icon_size("star", 13.0),
+                        column![
+                            text(name).size(theme::fs(13.0)),
+                            text(path)
+                                .size(theme::fs(10.5))
+                                .style(theme::dim_text_style()),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::OpenFile(path.clone()))
+                .padding(Padding::from([6, 10]))
+                .width(Length::Fill)
+                .style(theme::ghost_button()),
+                button(load_icon_size("folder-open", 13.0))
+                    .on_press(Message::OpenFolder(path.clone()))
+                    .padding(Padding::new(6.0))
+                    .style(theme::ghost_button()),
+                button(load_icon_size("x", 13.0))
+                    .on_press(Message::UnpinFile(path.clone()))
+                    .padding(Padding::new(6.0))
+                    .style(theme::ghost_button()),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    container(
+        column![
+            row![
+                load_icon_size("star", 15.0),
+                text("Pinned Quick Access")
+                    .size(theme::fs(14.0))
+                    .font(Font {
+                        weight: font::Weight::Bold,
+                        ..Font::default()
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            Space::new().height(Length::Fixed(10.0)),
+            rows,
+        ]
+        .width(Length::Fill),
+    )
+    .padding(18)
+    .style(theme::padded_card_container)
+    .width(Length::Fill)
+    .into()
 }
 
 #[allow(clippy::too_many_lines)]
@@ -162,7 +295,7 @@ fn shortcut_and_feature_cards() -> Element<'static, Message> {
             shortcut_row("↑ / ↓", "Navigate Results"),
             shortcut_row("Enter", "Open Selected File"),
             shortcut_row("Ctrl + Enter", "Open Containing Folder"),
-            shortcut_row("Ctrl + C", "Copy File Path"),
+            shortcut_row("Ctrl + Shift + C", "Copy File Path"),
             shortcut_row("Right Click", "Open Result Menu"),
             shortcut_row("Esc", "Close Menu / Clear Selection"),
             shortcut_row("Double Click", "Run the chosen result action"),

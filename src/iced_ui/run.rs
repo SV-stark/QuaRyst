@@ -41,21 +41,59 @@ pub fn app_title(app: &App) -> String {
 pub fn run_ui(
     state: &Result<Arc<AppState>, String>,
     progress_rx: flume::Receiver<ProgressEvent>,
+    activation_rx: Option<flume::Receiver<Option<String>>>,
     initial_dir: Option<String>,
 ) -> crate::error::Result<()> {
     let state_clone = state.clone();
     let progress_rx = Arc::new(Mutex::new(Some(progress_rx)));
+    let activation_rx = Arc::new(Mutex::new(activation_rx));
     let initial_dir_clone = initial_dir;
     iced::application(
         move || {
             let rx = progress_rx.lock().take();
-            let app = App::new(state_clone.clone(), rx, initial_dir_clone.clone());
-            let task = if app.settings.auto_index_on_startup {
-                Task::done(Message::RebuildIndex)
-            } else {
-                Task::none()
-            };
-            (app, task)
+            let act_rx = activation_rx.lock().take();
+            let app = App::new(state_clone.clone(), rx, act_rx, initial_dir_clone.clone());
+
+            let mut tasks = vec![iced::widget::operation::focus(
+                super::model::get_search_input_id(),
+            )];
+
+            if app.settings.auto_index_on_startup && !app.settings.index_dirs.is_empty() {
+                tasks.push(Task::done(Message::SyncIndex));
+            }
+
+            if !app.search_query.is_empty() {
+                tasks.push(Task::done(Message::SearchSubmitted));
+            }
+
+            tasks.push(Task::future(async {
+                let res =
+                    tokio::task::spawn_blocking(crate::system::updater::check_for_updates).await;
+                match res {
+                    Ok(Ok(check)) if check.update_available => {
+                        tracing::info!(
+                            "Update available: current={}, latest={}",
+                            check.current_version,
+                            check.latest_version
+                        );
+                        Message::UpdateAvailable(check.latest_version)
+                    }
+                    Ok(Ok(check)) => {
+                        tracing::info!("Running latest version ({})", check.current_version);
+                        Message::NoOp
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!("Update check failed: {e}");
+                        Message::NoOp
+                    }
+                    Err(e) => {
+                        tracing::warn!("Update check task failed: {e}");
+                        Message::NoOp
+                    }
+                }
+            }));
+
+            (app, Task::batch(tasks))
         },
         update,
         view,

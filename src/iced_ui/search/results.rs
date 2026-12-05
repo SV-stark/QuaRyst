@@ -3,8 +3,8 @@
 //! The empty state (`no_results_view`) lives here too: deciding what the panel
 //! shows is inseparable from building it.
 
-use super::super::model::{ColumnFilterField, ResultsView, SortBy};
-use super::super::{App, FileItem, Message, theme};
+use super::super::model::{ColumnFilterField, ResultsView, SortBy, get_results_scrollable_id};
+use super::super::{App, FileItem, Message, SearchMode, Tab, theme};
 use super::snippet::parse_snippet;
 use super::welcome::welcome_hero_view;
 use crate::iced_ui::icons::load_icon_size;
@@ -27,30 +27,29 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
     let is_table = app.results_view == ResultsView::Table;
 
     // Collect indices of results matching inline column filters (in Table mode).
-    let visible_indices: Vec<usize> = if is_table {
-        app.results
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| app.column_filters.matches(r))
-            .map(|(i, _)| i)
-            .collect()
-    } else {
-        (0..app.results.len()).collect()
-    };
+    let visible_indices = app.visible_result_indices();
 
-    // Virtual scrolling: only render items visible in the viewport plus a
-    // small buffer.
-    let item_height: f32 = if is_table { 32.0 } else { 90.0 };
-    const VISIBLE_BUFFER: usize = 5;
-    let viewport_height = 600.0_f32; // approximate; refined by on_scroll
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let visible_count =
-        ((viewport_height / item_height) as usize + VISIBLE_BUFFER).min(max_display);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let scroll_items = (app.scroll_offset / item_height) as usize;
     let total_visible = visible_indices.len();
-    let start = scroll_items.min(total_visible.saturating_sub(visible_count));
-    let end = (start + visible_count).min(max_display).min(total_visible);
+    let display_count = total_visible.min(max_display);
+
+    // Virtual scrolling: in Table view rows have a fixed 32px height so
+    // spacer math is exact; in Cards view rows have variable height (0–3
+    // snippets), so we render the capped slice directly to prevent scroll jumps.
+    let (start, end, item_height) = if is_table {
+        let item_height = 32.0_f32;
+        const VISIBLE_BUFFER: usize = 5;
+        let viewport_height = 600.0_f32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let visible_count =
+            ((viewport_height / item_height) as usize + VISIBLE_BUFFER).min(display_count);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let scroll_items = (app.scroll_offset / item_height) as usize;
+        let start = scroll_items.min(display_count.saturating_sub(visible_count));
+        let end = (start + visible_count).min(display_count);
+        (start, end, item_height)
+    } else {
+        (0, display_count, 0.0_f32)
+    };
 
     let view_header = container(
         row![
@@ -182,14 +181,16 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
         }
     }
 
-    // Bottom spacer for items below the visible range.
-    let remaining = total_visible.saturating_sub(end);
-    if remaining > 0 {
-        result_elements.push(
-            Space::new()
-                .height(Length::Fixed(remaining as f32 * item_height))
-                .into(),
-        );
+    // Bottom spacer for items below the visible range (Table view only).
+    if is_table {
+        let remaining = display_count.saturating_sub(end);
+        if remaining > 0 {
+            result_elements.push(
+                Space::new()
+                    .height(Length::Fixed(remaining as f32 * item_height))
+                    .into(),
+            );
+        }
     }
 
     if total_visible > max_display {
@@ -208,6 +209,7 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
     }
 
     let results = scrollable(column(result_elements))
+        .id(get_results_scrollable_id())
         .height(Length::Fill)
         .on_scroll(|vp| Message::ResultsScrolled(vp.absolute_offset().y));
 
@@ -228,7 +230,36 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-fn no_results_view(_app: &App) -> Element<'_, Message> {
+fn no_results_view(app: &App) -> Element<'_, Message> {
+    let mut actions = row![].spacing(8).align_y(Alignment::Center);
+
+    if app.has_active_filters() {
+        actions = actions.push(
+            button(text("Clear All Filters").size(theme::fs(12.0)))
+                .on_press(Message::ClearFilters)
+                .padding(Padding::from([6, 12]))
+                .style(theme::primary_button()),
+        );
+    }
+
+    let (mode_label, next_mode) = match app.search_mode {
+        SearchMode::FullText => ("Switch to Filename Mode", SearchMode::Filename),
+        SearchMode::Filename => ("Switch to Full Text", SearchMode::FullText),
+    };
+    actions = actions.push(
+        button(text(mode_label).size(theme::fs(12.0)))
+            .on_press(Message::SearchModeChanged(next_mode))
+            .padding(Padding::from([6, 12]))
+            .style(theme::secondary_button()),
+    );
+
+    actions = actions.push(
+        button(text("Manage Folders").size(theme::fs(12.0)))
+            .on_press(Message::TabChanged(Tab::Settings))
+            .padding(Padding::from([6, 12]))
+            .style(theme::ghost_button()),
+    );
+
     container(
         column![
             load_icon_size("warning", 40.0),
@@ -238,9 +269,11 @@ fn no_results_view(_app: &App) -> Element<'_, Message> {
                     weight: font::Weight::Bold,
                     ..Font::default()
                 }),
-            text("Try adjusting your query or expanding search filters")
+            text("Try adjusting your query, switching modes, or clearing active filters")
                 .size(theme::fs(13.0))
                 .style(theme::dim_text_style()),
+            Space::new().height(Length::Fixed(8.0)),
+            actions,
             Space::new().height(Length::Fixed(12.0)),
             container(
                 column![
@@ -256,7 +289,7 @@ fn no_results_view(_app: &App) -> Element<'_, Message> {
                     text("• Switch between Full Text and Filename search modes")
                         .size(theme::fs(12.0))
                         .style(theme::muted_text_style()),
-                    text("• Clear active file extension filters in the left sidebar")
+                    text("• Clear active file extension, size, or date filters")
                         .size(theme::fs(12.0))
                         .style(theme::muted_text_style()),
                 ]

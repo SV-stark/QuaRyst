@@ -9,9 +9,19 @@
 
 use super::Message;
 use super::hotkey::{SystemSubscriptionData, parse_hotkey};
-use super::state::{App, SubscriptionData};
+use super::state::{ActivationSubscriptionData, App, SubscriptionData};
 use iced::Subscription;
 use iced::futures::SinkExt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Every stream the application listens to, batched into one subscription.
 ///
@@ -42,9 +52,8 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
     let event_sub = iced::window::events().map(|(id, event)| match event {
         iced::window::Event::Unfocused => Message::WindowUnfocused(id),
-        iced::window::Event::Opened { .. } | iced::window::Event::Focused => {
-            Message::WindowIdCaptured(id)
-        }
+        iced::window::Event::Focused => Message::WindowFocused(id),
+        iced::window::Event::Opened { .. } => Message::WindowIdCaptured(id),
         // Intercept the window close so `minimize_to_tray` actually means
         // something. Previously there was no close handler at all, so the
         // checkbox labelled "minimize to system tray on window close" did
@@ -53,6 +62,26 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         iced::window::Event::FileDropped(path) => Message::FolderDropped(path),
         _ => Message::NoOp,
     });
+
+    let activation_sub = app
+        .activation_rx
+        .as_ref()
+        .map_or_else(Subscription::none, |rx| {
+            Subscription::run_with(ActivationSubscriptionData { rx: rx.clone() }, |data| {
+                let rx = data.rx.clone();
+                iced::stream::channel(
+                    8,
+                    move |mut output: iced::futures::channel::mpsc::Sender<Message>| {
+                        let rx = rx.clone();
+                        async move {
+                            while let Ok(dir) = rx.recv_async().await {
+                                let _ = output.send(Message::ActivateWindow(dir)).await;
+                            }
+                        }
+                    },
+                )
+            })
+        });
 
     let hotkey_str = app.settings.global_hotkey.clone();
     let minimize_to_tray = app.settings.minimize_to_tray;
@@ -69,21 +98,42 @@ pub fn subscription(app: &App) -> Subscription<Message> {
                     let hotkey_str = hotkey_str.clone();
                     async move {
                         let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+                        let stop_flag = Arc::new(AtomicBool::new(false));
+                        let _stop_guard = StopOnDrop(Arc::clone(&stop_flag));
+                        let thread_stop = Arc::clone(&stop_flag);
 
-                        // The poller exits on shutdown and drops its sender, which
-                        // closes `rx` and ends this stream. Previously it looped
-                        // forever with no exit condition: changing the hotkey in
-                        // Settings spawned a fresh thread each time and the old
-                        // ones kept burning a core and re-registering the hotkey.
                         let shutdown = std::thread::spawn(move || {
                             let manager = global_hotkey::GlobalHotKeyManager::new().ok();
-                            let registered_hotkey = manager.as_ref().and_then(|m| {
-                                let hk = parse_hotkey(&hotkey_str)?;
-                                m.register(hk).is_ok().then_some(hk)
-                            });
+                            let (registered_hotkey, reg_warning) = match (
+                                &manager,
+                                parse_hotkey(&hotkey_str),
+                            ) {
+                                (None, _) => (
+                                    None,
+                                    Some("Could not initialize global hotkey manager".to_string()),
+                                ),
+                                (Some(_), None) => (
+                                    None,
+                                    Some(format!(
+                                        "Invalid global hotkey \"{hotkey_str}\" (use e.g. Alt+Space or Ctrl+Shift+K)"
+                                    )),
+                                ),
+                                (Some(m), Some(hk)) => match m.register(hk) {
+                                    Ok(()) => (Some(hk), None),
+                                    Err(e) => (
+                                        None,
+                                        Some(format!(
+                                            "Could not register \"{hotkey_str}\" ({e}); another app may be using it"
+                                        )),
+                                    ),
+                                },
+                            };
+                            let _ =
+                                tx.blocking_send(Message::HotkeyRegistrationFailed(reg_warning));
 
                             loop {
-                                if crate::is_shutting_down() {
+                                if crate::is_shutting_down() || thread_stop.load(Ordering::Relaxed)
+                                {
                                     break;
                                 }
 
@@ -158,7 +208,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
                     }
                 }
                 iced::keyboard::Key::Character(ref c)
-                    if c.eq_ignore_ascii_case("c") && modifiers.control() =>
+                    if c.eq_ignore_ascii_case("c") && modifiers.control() && modifiers.shift() =>
                 {
                     Message::CopySelectedPath
                 }
@@ -177,5 +227,11 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         _ => Message::NoOp,
     });
 
-    Subscription::batch(vec![progress_sub, event_sub, system_sub, keyboard_sub])
+    Subscription::batch(vec![
+        progress_sub,
+        event_sub,
+        activation_sub,
+        system_sub,
+        keyboard_sub,
+    ])
 }

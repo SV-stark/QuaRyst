@@ -193,6 +193,21 @@ pub struct ColumnFilters {
 }
 
 impl ColumnFilters {
+    /// Returns the number of non-empty inline column filters.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        [
+            &self.name,
+            &self.modified,
+            &self.path,
+            &self.ext,
+            &self.size,
+        ]
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .count()
+    }
+
     /// Returns `true` if `item` satisfies all non-empty inline column filters.
     #[must_use]
     pub fn matches(&self, item: &FileItem) -> bool {
@@ -265,6 +280,13 @@ impl std::fmt::Display for SortBy {
 /// Stable Iced widget id for the search box, so focus survives re-renders.
 #[must_use]
 pub fn get_search_input_id() -> Id {
+    static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    ID.get_or_init(Id::unique).clone()
+}
+
+/// Stable Iced widget id for the results scrollable container.
+#[must_use]
+pub fn get_results_scrollable_id() -> Id {
     static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
     ID.get_or_init(Id::unique).clone()
 }
