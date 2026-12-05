@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.19.4] - 2026-12-05
+
+### Added
+- **Single-Instance Window Activation.** Secondary launches and Explorer *"Search with QuaRyst"* invocations now signal the running instance via `activate.port` to restore, focus, and apply any passed folder path.
+- **Native Fatal Error Dialogs & UI Error Banners.** Pre-UI startup errors on Windows release builds now display a native `rfd::MessageDialog`, and `app.error` is rendered as a dismissible banner in both Search and Settings views.
+- **Toasts & Update Notification Pill.** Added auto-dismissing toast notifications for clipboard copies, settings saves/resets, exports, and non-fatal errors, plus a clickable header pill when a new GitHub release is available.
+- **Onboarding & Quick Access.** Added a first-run *"Get Started"* CTA (`Add Folder to Index` / `Index My Documents`) when zero files are indexed, a **Pinned Quick Access** card on the welcome screen, and actionable buttons on the empty-results screen (`Clear All Filters`, mode switch, `Manage Folders`).
+- **Filter Visibility, Cancellation & Settings Controls.** Added active filter chips for date/size/column filters, a filter count badge on the collapsed sidebar, a `Cancel` button on indexing progress, tooltips on icon controls, rebuild confirmation, `Open Data Folder`, `Reset to Defaults`, and toggles for `auto_index_on_startup` and `enable_ocr`.
+
+### Changed
+- **Incremental Startup Sync.** Launching QuaRyst now runs `SyncIndex` against configured directories instead of wiping and rebuilding the entire index on every start.
+- **Seamless Search & Preview Flow.** Search input auto-focuses on launch and global hotkey summon; typing preserves existing results during debounce instead of flashing empty; the top visible result is auto-selected; `Copy File Path` moved to `Ctrl+Shift+C` so `Ctrl+C` works normally in text inputs; code previews use `InspiredGitHub` highlighting in Light mode; and Settings theme selection uses a 3-way `System | Light | Dark` control with inline global hotkey validation.
+
+### Fixed
+- **Window Focus & Multi-Folder Indexing.** Stopped minimizing the window on every focus loss (`WindowUnfocused`) and replaced parallel loop cancellation with sequential `start_indexing_dirs` so multi-directory scans complete reliably.
+- **Layout, Navigation & Lifecycle.** Respected `show_preview_panel = false` in the search layout, cleared `is_loading_preview` on `PreviewFailed`, scoped keyboard navigation to `Tab::Search` respecting Table `column_filters` with `scroll_to`, removed fixed-height spacers in Cards view to prevent scroll jumps, cleaned up global hotkey polling threads on change, and added missing Lucide icon mappings.
+
 ## [0.19.2] - 2026-11-19
 
 ### Fixed
