@@ -31,12 +31,46 @@ fn init_logging(app_data_dir: &std::path::Path) {
         .with(fmt::layer().with_writer(std::io::stderr))
         .init();
 
-    log_panics::init();
+    install_panic_hook(&log_dir);
 
     info!("QuaRyst starting up");
 
     // Prune logs older than 30 days
     prune_old_logs(&log_dir);
+}
+
+fn install_panic_hook(log_dir: &std::path::Path) {
+    let panic_log_path = log_dir.join("panic.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic payload");
+        let location = info.location().map_or_else(
+            || "<unknown>".to_string(),
+            |loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
+        );
+
+        error!("PANIC at {location}: {payload}");
+
+        // Write synchronously so the panic survives `panic = "abort"` before
+        // the async `tracing_appender::non_blocking` worker can flush.
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&panic_log_path)
+        {
+            use std::io::Write as _;
+            let ts = jiff::Timestamp::now();
+            let _ = writeln!(file, "[{ts}] PANIC at {location}: {payload}");
+            let _ = file.flush();
+        }
+
+        default_hook(info);
+    }));
 }
 
 fn prune_old_logs(log_dir: &std::path::Path) {

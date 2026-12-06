@@ -497,8 +497,8 @@ fn strip_tags(xml: &str) -> String {
     while let Some((i, c)) = chars.next() {
         if let Some(end) = skip_until {
             if c == '<'
-                && xml[i..].len() >= end.len()
-                && xml[i..i + end.len()].eq_ignore_ascii_case(end)
+                && bytes[i..].len() >= end.len()
+                && bytes[i..i + end.len()].eq_ignore_ascii_case(end.as_bytes())
             {
                 skip_until = None;
             } else {
@@ -569,7 +569,11 @@ fn strip_tags(xml: &str) -> String {
 
         if c == '&' {
             let rest = &xml[i..];
-            if let Some(semi) = rest[..rest.len().min(12)].find(';') {
+            let mut window = rest.len().min(12);
+            while window > 0 && !rest.is_char_boundary(window) {
+                window -= 1;
+            }
+            if let Some(semi) = rest[..window].find(';') {
                 let ent = &rest[1..semi];
                 let decoded = match ent {
                     "amp" => Some('&'),
@@ -588,8 +592,13 @@ fn strip_tags(xml: &str) -> String {
                 };
                 if let Some(d) = decoded {
                     out.push(d);
-                    for _ in 0..semi {
-                        chars.next();
+                    let entity_end = i + semi;
+                    while let Some(&(k, _)) = chars.peek() {
+                        if k <= entity_end {
+                            chars.next();
+                        } else {
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -785,5 +794,23 @@ mod tests {
 
         let result = parse_file(&file_path, false).await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn strip_tags_handles_multibyte_char_at_entity_window_boundary() {
+        assert_eq!(strip_tags("&amp; Poor\u{2019}s"), "& Poor\u{2019}s");
+        assert_eq!(strip_tags("&unknown\u{2019}s;"), "&unknown\u{2019}s;");
+        assert_eq!(
+            strip_tags("&a\u{2019}\u{2019}\u{2019}\u{2019};"),
+            "&a\u{2019}\u{2019}\u{2019}\u{2019};"
+        );
+    }
+
+    #[test]
+    fn strip_tags_handles_multibyte_char_in_script_tag() {
+        assert_eq!(
+            strip_tags("<script>if (x < \u{2019}\u{2019}\u{2019}) {}</script>hello"),
+            "hello"
+        );
     }
 }
