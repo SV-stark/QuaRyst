@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.19.5] - 2026-12-06
+
+### Fixed
+- **XML/EPUB/Office UTF-8 Boundary Crash (`strip_tags`).** Clamped the 12-byte `&` entity lookahead to a valid UTF-8 char boundary (`is_char_boundary`), advanced the iterator by byte index instead of character count, and switched `</script`/`</style` matching to byte-slice comparison — fixing silent `abort()` crashes on EPUB, DOCX, XLSX, ODT, and XHTML files where multi-byte characters (such as `’`) straddled the slice boundary.
+- **Synchronous Panic Logging.** Replaced `log_panics` (which emitted to `log` rather than `tracing`) with a custom `std::panic::set_hook` in `src/main.rs` that logs via `tracing::error!` and synchronously flushes panic location and payload to `logs/panic.log` before `panic = "abort"` terminates the process.
+
 ## [0.19.4] - 2026-12-05
 
 ### Added

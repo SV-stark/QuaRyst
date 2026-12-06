@@ -1,6 +1,6 @@
 [package]
 name = "quaryst"
-version = "0.19.4"
+version = "0.19.5"
 description = "Ultrafast local text search"
 authors = ["QuaRyst Team"]
 repository = "https://github.com/SV-stark/QuaRyst"
