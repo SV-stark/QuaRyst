@@ -65,8 +65,10 @@ pub(super) fn parse_hotkey(s: &str) -> Option<global_hotkey::hotkey::HotKey> {
             "meta" | "win" | "super" | "command" => modifiers.insert(Modifiers::SUPER),
             "space" => key_code = Some(Code::Space),
             k => {
-                if k.chars().count() == 1 {
-                    key_code = match k.chars().next().unwrap().to_ascii_uppercase() {
+                if let Some(ch) = k.chars().next()
+                    && k.chars().count() == 1
+                {
+                    key_code = match ch.to_ascii_uppercase() {
                         'A' => Some(Code::KeyA),
                         'B' => Some(Code::KeyB),
                         'C' => Some(Code::KeyC),

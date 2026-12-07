@@ -39,7 +39,7 @@
 - **🔄 Live File Watching**: Real-time index updates via `notify` event watcher, plus drag-and-drop folder indexing onto the window
 - **🎯 Smart Control**: `.gitignore` rule parsing, custom exclude patterns, and global `Alt+Space` hotkey
 - **🌙 Instant Theme Switcher**: 1-click direct header toggle between Dark 🌙 and Light ☀️ modes
-- **🔒 Guaranteed Privacy**: 100% local processing with zero network calls and zero telemetry
+- **🔒 Guaranteed Privacy**: 100% local processing with zero telemetry. No data or search queries leave your machine; the only network request is an *optional* update check, which is off by default
 
 
 <h2 align="center">📥 Installation</h2>

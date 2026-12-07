@@ -1,100 +1,72 @@
-# OCR Integration via Plugin System
+# OCR Integration Guide
 
-This document outlines how to integrate custom Optical Character Recognition (OCR) engines into the application using the **Kreuzberg Plugin System**.
+## Status: OCR is not bundled
 
-## Kreuzberg Architecture
+QuaRyst extracts text **without OCR**. The parser pipeline is pure Rust and has
+no Tesseract, Kreuzberg, or `pdfium` dependency, so it cannot read text from
+scanned/image-only PDFs or standalone images. The previous version of this
+document described the retired `kreuzberg` plugin registry; that crate is no
+longer a dependency and the instructions no longer applied to this codebase.
 
-Kreuzberg operates on a **Registry Pattern** for extension points like OCR backends, post-processors, and validators. In Rust, these registries are accessible globally and can be used to plug in custom implementations.
+The "Enable OCR for scanned documents" checkbox was removed from Settings
+because it never had an effect. `AppSettings::enable_ocr` is still deserialized
+from older `settings.json` files so upgrades keep working, but it is ignored.
 
-### 1. The OCR Backend Registry
+## How parsing works today
 
-Kreuzberg provides access to its OCR backend registry via the following function in its Rust API:
+All routing lives in [`src/parsers/mod.rs`](../src/parsers/mod.rs):
 
-```rust
-pub fn get_ocr_backend_registry() -> Arc<RwLock<OcrBackendRegistry>>
-```
+1. `parse_file` / `parse_file_with_hash` is the entry point used by the scanner,
+   the preview pane, and the MCP tools.
+2. Plain text and source code take a fast path (`parse_plaintext`).
+3. Everything else goes through `parse_file_sync`, which dispatches on the file
+   extension to a native extractor:
+   - PDF: `unpdf` (embedded text layer only)
+   - DOCX/XLSX/PPTX/ODF/EPUB: `zip` + XML handling
+   - RTF, legacy `.doc`/`.xls`/`.ppt`: built-in parsers
+4. The result is a `ParsedDocument { path, content, title, .. }` plus a BLAKE3
+   content hash.
 
-This registry holds instances of types that implement the `OcrBackend` trait (or equivalent) provided by the `kreuzberg` crate.
+Run `cargo doc --open` for the precise signatures in `src/parsers`.
 
----
+## Adding a real OCR backend
 
-## Integration Steps
+There is no registry to plug into, so integration means adding a step to the
+native pipeline. The smallest honest implementation is:
 
-To add a custom OCR backend (e.g., using a cloud API, a wrapper for Tesseract with custom flags, or another library), follow these general steps:
+1. **Detect empty extraction.** After a PDF/image parse returns an empty or
+   whitespace-only `content`, treat it as "needs OCR".
+2. **Add an OCR implementation.** Keep the engine out of the default build
+   unless you accept the binary-size cost. Tesseract bindings require a native
+   `tesseract` install; a Rust-only alternative is a small inference wrapper
+   such as `ocrs`. Gate it behind the existing `ocr` Cargo feature:
 
-### Step 1: Implement the OCR Backend Trait
+   ```toml
+   [features]
+   ocr = ["dep:ocrs"]
+   ```
 
-You will need a struct representing your backend that implements the necessary trait. Based on Kreuzberg's design in other languages (Python/TypeScript), the Rust trait likely requires methods for:
+3. **Call it from `parse_file_sync`.** Render the page/image to an RGB buffer
+   (for PDFs, `unpdf` can expose page content; otherwise rasterize first) and
+   append the recognised text to `content`.
+4. **Re-expose the setting.** Only after the backend exists should the
+   `enable_ocr` checkbox return to `src/iced_ui/settings.rs`, and the flag
+   should be threaded through `parse_file_with_hash` (it already takes an
+   `_enable_ocr` parameter reserved for this).
 
-*   **`name()`**: Returns a unique identifier string (e.g., `"custom_cloud_ocr"`).
-*   **`supported_languages()`**: Returns a list of language codes supported.
-*   **`process_image(bytes, language)`**: The core method that takes raw image bytes and returns OCR text output inside structured metadata.
+### Constraints to respect
 
-```rust
-// Conceptual implementation
-struct CustomOcrBackend;
+- **Do not block the UI.** Parsing already runs on `tokio::task::spawn_blocking`;
+  keep OCR there or in Rayon.
+- **Do not silently download models.** The app promises no network calls beyond
+  the opt-in update check. Ship language data or ask the user to install it.
+- **Keep failure non-fatal.** An OCR failure should fall back to an empty
+  document, not fail the whole scan.
+- **Budget the size.** `pdfium.dll` (5.8 MB) was removed from the installer
+  precisely because it was unused; any OCR engine must justify its footprint.
 
-impl CustomOcrBackend {
-    pub fn name(&self) -> &str {
-        "custom_ocr"
-    }
+## Fonts and images
 
-    pub fn supported_languages(&self) -> Vec<String> {
-        vec!["eng".to_string(), "deu".into()]
-    }
-
-    // signature might vary, check kreuzberg crate docs
-    pub fn process_image(&self, data: &[u8], language: &str) -> Result<String, Error> {
-        // Call your custom OCR engine/API here
-        Ok("Extracted text...".to_string())
-    }
-}
-```
-
-### Step 2: Register the Backend on Startup
-
-During application initialization (e.g., in `main.rs` or `src/parsers/mod.rs`), acquire a write lock on the registry and insert your backend:
-
-```rust
-pub fn register_custom_plugins() {
-    let registry = kreuzberg::get_ocr_backend_registry();
-    let mut write_guard = registry.write().expect("Lock poisoned");
-    
-    // Exact registration method might be `register` or `insert`
-    // write_guard.register(Box::new(CustomOcrBackend));
-}
-```
-
-### Step 3: Configure `ExtractionConfig`
-
-Once registered, you can instruct Kreuzberg to use your custom backend by setting the `backend` field in the `OcrConfig`:
-
-```rust
-use kreuzberg::{ExtractionConfig, OcrConfig};
-
-let config = ExtractionConfig {
-    ocr: Some(OcrConfig {
-        backend: "custom_ocr".to_string(), // Matches name() output
-        language: "eng".to_string(),
-        ..Default::default()
-    }),
-    ..Default::default()
-};
-
-// Use this config in extract_file()
-```
-
----
-
-## Alternative: QuaRyst Wrap Layer
-
-If you want to bypass Kreuzberg’s registry or add pre/post logic unique to **QuaRyst**, you can modify `src/parsers/mod.rs` inside the `parse_file` routing function:
-
-1.  Inspect the file type/extension.
-2.  If it’s an image (PNG/JPG) and needs OCR, route to your *own* custom function instead of calling `kreuzberg::extract_file_sync`.
-3.  Pack the results into a `ParsedDocument` struct.
-
-This is helpful if the OCR process is entirely decoupled from document extraction (e.g., running shell commands or calling specific binaries directly in QuaRyst).
-
-> [!NOTE]
-> For the exact trait signatures of `OcrBackend` in Rust, please review the `kreuzberg` crate source or documentation using `cargo doc`. The global registry methods are verified fully operational.
+Standalone images (`.png`, `.jpg`, `.tif`) are not in the default extension
+list. If you add OCR, also add their extensions to `COMMON_EXTENSIONS` in
+`src/settings.rs` and to the parser dispatch table.

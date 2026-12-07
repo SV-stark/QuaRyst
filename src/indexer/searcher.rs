@@ -1125,14 +1125,18 @@ impl RichQuery {
                 crate::indexer::schema::tokenize_words(&inner, |t| words.push(t.to_string()));
                 match words.len() {
                     0 => {}
-                    1 => clauses.push(RichClause::Exact(words.pop().unwrap())),
+                    1 => {
+                        if let Some(word) = words.pop() {
+                            clauses.push(RichClause::Exact(word));
+                        }
+                    }
                     _ => clauses.push(RichClause::Phrase(words, slop)),
                 }
             } else if chars[i] == '/' && (i + 1..n).any(|k| chars[k] == '/' && chars[k - 1] != '\\')
             {
                 let close = (i + 1..n)
                     .find(|&k| chars[k] == '/' && chars[k - 1] != '\\')
-                    .unwrap();
+                    .unwrap_or(n);
                 let pat: String = chars[i + 1..close].iter().collect();
                 i = close + 1;
                 if !pat.is_empty() {
@@ -1156,7 +1160,11 @@ impl RichQuery {
                 match (words.len(), fuzzy) {
                     (0, _) => {}
                     (_, Some(d)) => clauses.push(RichClause::Fuzzy(words.swap_remove(0), d)),
-                    (1, None) => clauses.push(RichClause::Word(words.pop().unwrap())),
+                    (1, None) => {
+                        if let Some(word) = words.pop() {
+                            clauses.push(RichClause::Word(word));
+                        }
+                    }
                     (_, None) => clauses.push(RichClause::Phrase(words, 0)),
                 }
             }

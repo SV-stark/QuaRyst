@@ -108,7 +108,20 @@ pub struct AppSettings {
     // Performance
     pub indexing_threads: u8,
     pub memory_limit_mb: u32,
+    /// Reserved for a future OCR backend.
+    ///
+    /// The native parsers do not perform OCR, so this currently has no effect.
+    /// It is retained so existing settings files still round-trip; the UI no
+    /// longer offers it as something that can be switched on.
     pub enable_ocr: bool,
+
+    /// Check GitHub releases for a newer version when the app starts.
+    ///
+    /// Off by default. This is the only feature that makes a network request,
+    /// and the app advertises itself as fully local, so the user has to opt in
+    /// explicitly (or press "Check now" in Settings).
+    #[serde(default)]
+    pub check_updates_on_startup: bool,
 
     // Pinned files for quick access
     pub pinned_files: Vec<String>,
@@ -159,6 +172,7 @@ impl Default for AppSettings {
             indexing_threads: 4,
             memory_limit_mb: 512,
             enable_ocr: false,
+            check_updates_on_startup: false,
             pinned_files: Vec::new(),
             allowed_extensions_cache: AllowedExtensionsCache::default(),
         }
@@ -399,6 +413,11 @@ impl SettingsManager {
         {
             settings.auto_start_on_boot = b;
         }
+        if let Ok(val) = std::env::var("FLASH_SEARCH__CHECK_UPDATES_ON_STARTUP")
+            && let Ok(b) = val.parse::<bool>()
+        {
+            settings.check_updates_on_startup = b;
+        }
 
         Ok(settings)
     }
@@ -551,5 +570,27 @@ mod tests {
             "successful save must clean up its temp file"
         );
         assert!(manager.path.exists());
+    }
+
+    /// The update check is opt-in. A settings file written before the field
+    /// existed must load with it off, and an explicit choice must round-trip,
+    /// so upgrading never silently starts making network requests.
+    #[test]
+    fn update_checks_are_off_by_default_and_persist() {
+        let temp_dir = tempdir().unwrap();
+        let manager = SettingsManager::new(temp_dir.path());
+
+        let fresh = manager.load().expect("fresh settings must load");
+        assert!(
+            !fresh.check_updates_on_startup,
+            "the update check must be off until the user enables it"
+        );
+
+        let enabled = AppSettings {
+            check_updates_on_startup: true,
+            ..AppSettings::default()
+        };
+        manager.save(&enabled).unwrap();
+        assert!(manager.load().unwrap().check_updates_on_startup);
     }
 }

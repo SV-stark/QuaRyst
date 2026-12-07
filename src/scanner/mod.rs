@@ -144,8 +144,8 @@ pub struct Scanner {
     /// This used to be a plain `AppSettings` clone captured at construction, so
     /// every scan re-read the values the app started with. Changing
     /// `custom_extensions`, `use_gitignore`, `index_file_size_limit_mb`,
-    /// `indexing_threads`, or `enable_ocr` and saving had no effect on the next
-    /// run. Taking a snapshot per `scan_directory` call fixes that.
+    /// or `indexing_threads` and saving had no effect on the next run. Taking a
+    /// snapshot per `scan_directory` call fixes that.
     settings: Arc<ArcSwap<AppSettings>>,
 }
 

@@ -507,8 +507,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.settings.auto_index_on_startup = b;
             app.save_settings()
         }
-        Message::ToggleEnableOcr(b) => {
-            app.settings.enable_ocr = b;
+        Message::ToggleCheckUpdatesOnStartup(b) => {
+            app.settings.check_updates_on_startup = b;
             app.save_settings()
         }
         Message::ToggleTheme => {
@@ -769,13 +769,32 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::UpdateAvailable(ver) => {
+            // The result was previously stored but never rendered anywhere, so
+            // an available update produced no visible feedback at all.
+            let toast = app.show_toast(format!("QuaRyst v{ver} is available"));
             app.update_available = Some(ver);
-            Task::none()
+            toast
         }
         Message::DismissUpdate => {
             app.update_available = None;
             Task::none()
         }
+        Message::CheckForUpdates => Task::perform(
+            async {
+                match tokio::task::spawn_blocking(crate::system::updater::check_for_updates).await {
+                    Ok(Ok(check)) if check.update_available => {
+                        Message::UpdateAvailable(check.latest_version)
+                    }
+                    Ok(Ok(check)) => Message::ShowToast(format!(
+                        "QuaRyst is up to date (v{})",
+                        check.current_version
+                    )),
+                    Ok(Err(e)) => Message::ShowToast(format!("Update check failed: {e}")),
+                    Err(e) => Message::ShowToast(format!("Update check failed: {e}")),
+                }
+            },
+            Message::from,
+        ),
         Message::OpenReleasesPage => Task::perform(
             async {
                 let _ = opener::open("https://github.com/SV-stark/QuaRyst/releases");

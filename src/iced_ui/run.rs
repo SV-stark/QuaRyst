@@ -66,32 +66,37 @@ pub fn run_ui(
                 tasks.push(Task::done(Message::SearchSubmitted));
             }
 
-            tasks.push(Task::future(async {
-                let res =
-                    tokio::task::spawn_blocking(crate::system::updater::check_for_updates).await;
-                match res {
-                    Ok(Ok(check)) if check.update_available => {
-                        tracing::info!(
-                            "Update available: current={}, latest={}",
-                            check.current_version,
-                            check.latest_version
-                        );
-                        Message::UpdateAvailable(check.latest_version)
+            // Only reached when the user opted in; the app otherwise makes no
+            // network requests at all.
+            if app.settings.check_updates_on_startup {
+                tasks.push(Task::future(async {
+                    let res =
+                        tokio::task::spawn_blocking(crate::system::updater::check_for_updates)
+                            .await;
+                    match res {
+                        Ok(Ok(check)) if check.update_available => {
+                            tracing::info!(
+                                "Update available: current={}, latest={}",
+                                check.current_version,
+                                check.latest_version
+                            );
+                            Message::UpdateAvailable(check.latest_version)
+                        }
+                        Ok(Ok(check)) => {
+                            tracing::info!("Running latest version ({})", check.current_version);
+                            Message::NoOp
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!("Update check failed: {e}");
+                            Message::NoOp
+                        }
+                        Err(e) => {
+                            tracing::warn!("Update check task failed: {e}");
+                            Message::NoOp
+                        }
                     }
-                    Ok(Ok(check)) => {
-                        tracing::info!("Running latest version ({})", check.current_version);
-                        Message::NoOp
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!("Update check failed: {e}");
-                        Message::NoOp
-                    }
-                    Err(e) => {
-                        tracing::warn!("Update check task failed: {e}");
-                        Message::NoOp
-                    }
-                }
-            }));
+                }));
+            }
 
             (app, Task::batch(tasks))
         },

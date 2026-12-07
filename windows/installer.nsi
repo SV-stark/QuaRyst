@@ -4,7 +4,7 @@
 # Define application constants
 !define APP_NAME "QuaRyst"
 !define APP_EXECUTABLE "quaryst.exe"
-!define APP_VERSION "0.18.4"
+!define APP_VERSION "0.19.5"
 !define APP_PUBLISHER "QuaRyst Team"
 !define APP_URL "https://github.com/SV-stark/QuaRyst"
 !define APP_ICON "..\assets\icon.ico"
@@ -38,7 +38,6 @@ Section "Install"
     
     # Files to include
     File "..\target\release\${APP_EXECUTABLE}"
-    File "..\assets\pdfium.dll"
     
     # Registry keys for uninstaller
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" "DisplayName" "${APP_NAME}"
@@ -65,6 +64,8 @@ Section "Uninstall"
     
     # Remove files
     Delete "$INSTDIR\${APP_EXECUTABLE}"
+    # Older installers shipped pdfium.dll alongside the executable. Remove it
+    # during uninstall so upgrades/uninstalls do not leave the orphan behind.
     Delete "$INSTDIR\pdfium.dll"
     Delete "$INSTDIR\uninstall.exe"
     

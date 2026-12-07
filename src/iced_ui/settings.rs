@@ -188,6 +188,12 @@ fn settings_form(app: &App) -> Element<'_, Message> {
             .padding(20)
             .style(theme::padded_card_container)
             .width(Length::Fill),
+        Space::new().height(Length::Fixed(32.0)),
+        section_header("refresh", "Updates"),
+        container(updates_section(app))
+            .padding(20)
+            .style(theme::padded_card_container)
+            .width(Length::Fill),
         Space::new().height(Length::Fixed(40.0)),
         container(
             row![
@@ -432,11 +438,6 @@ fn system_integration_section(app: &App) -> Element<'_, Message> {
         checkbox(app.settings.auto_index_on_startup)
             .label("Sync indexed folders automatically on startup")
             .on_toggle(Message::ToggleAutoIndexOnStartup)
-            .size(theme::fs(18.0))
-            .text_size(13),
-        checkbox(app.settings.enable_ocr)
-            .label("Enable OCR for scanned documents (slower indexing)")
-            .on_toggle(Message::ToggleEnableOcr)
             .size(theme::fs(18.0))
             .text_size(13),
     ]
@@ -703,5 +704,71 @@ fn privacy_security_section() -> Element<'static, Message> {
         .style(theme::secondary_button()),
     ]
     .spacing(6)
+    .into()
+}
+
+/// Update preferences and a manual trigger.
+///
+/// The startup check used to fire unconditionally, so the app made a network
+/// request before the user did anything, even though the README and the panel
+/// above promise zero network calls. It is now opt-in and this pane is the only
+/// place that can turn it on.
+fn updates_section(app: &App) -> Element<'_, Message> {
+    let status: Element<'_, Message> = app.update_available.as_ref().map_or_else(
+        || -> Element<'_, Message> {
+            text(format!("Current version: v{}", env!("CARGO_PKG_VERSION")))
+                .size(theme::fs(12.5))
+                .style(theme::dim_text_style())
+                .into()
+        },
+        |latest| -> Element<'_, Message> {
+            container(
+                row![
+                    load_icon_size("download", 14.0),
+                    text(format!("Version {latest} is available.")).size(theme::fs(12.5)),
+                    Space::new().width(Length::Fill),
+                    button(text("View Release").size(theme::fs(12.0)))
+                        .on_press(Message::OpenReleasesPage)
+                        .padding(Padding::from([4, 10]))
+                        .style(theme::primary_button()),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([8, 12]))
+            .style(theme::warning_banner)
+            .width(Length::Fill)
+            .into()
+        },
+    );
+
+    column![
+        checkbox(app.settings.check_updates_on_startup)
+            .label("Check for updates when QuaRyst starts")
+            .on_toggle(Message::ToggleCheckUpdatesOnStartup)
+            .size(theme::fs(18.0))
+            .text_size(13),
+        text(
+            "Queries github.com for the latest release. This is the only network \
+             request QuaRyst ever makes, and it stays off until you enable it here."
+        )
+        .size(theme::fs(12.0))
+        .style(theme::dim_text_style()),
+        Space::new().height(Length::Fixed(6.0)),
+        status,
+        Space::new().height(Length::Fixed(6.0)),
+        button(
+            row![
+                load_icon_size("refresh", 14.0),
+                text("Check Now").size(theme::fs(13.0)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::CheckForUpdates)
+        .padding(Padding::from([8, 18]))
+        .style(theme::secondary_button()),
+    ]
+    .spacing(8)
     .into()
 }

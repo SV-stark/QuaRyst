@@ -79,7 +79,7 @@ pub enum Message {
     ToggleContextMenuFailed(bool, String),
     ToggleGitignore(bool),
     ToggleAutoIndexOnStartup(bool),
-    ToggleEnableOcr(bool),
+    ToggleCheckUpdatesOnStartup(bool),
     ToggleTheme,
     SyncIndex,
     CancelIndexing,
@@ -104,6 +104,7 @@ pub enum Message {
     DismissToast(u64),
     UpdateAvailable(String),
     DismissUpdate,
+    CheckForUpdates,
     OpenReleasesPage,
     // Pinned
     PinFile(String),

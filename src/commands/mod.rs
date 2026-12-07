@@ -37,8 +37,8 @@ pub struct AppState {
     /// cell rather than a frozen clone taken at construction. It previously
     /// stored a plain `AppSettings`, which meant the scanner kept using the
     /// startup values for `custom_extensions`, `use_gitignore`,
-    /// `index_file_size_limit_mb`, `indexing_threads`, and `enable_ocr` — those
-    /// settings appeared to do nothing until the app was restarted.
+    /// `index_file_size_limit_mb`, and `indexing_threads` — those settings
+    /// appeared to do nothing until the app was restarted.
     pub settings_cache: Arc<ArcSwap<AppSettings>>,
     pub watcher: Mutex<WatcherManager>,
     pub filename_index: Option<Arc<FilenameIndex>>,
