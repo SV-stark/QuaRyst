@@ -142,21 +142,15 @@ pub fn search_view(app: &App) -> Element<'_, Message> {
 #[allow(clippy::too_many_lines)]
 fn top_navigation(app: &App) -> Element<'_, Message> {
     let logo = row![
-        container(load_icon_size("sparkles", 18.0))
-            .padding(6)
+        container(load_icon_size("sparkles", 16.0))
+            .padding(5)
             .style(theme::accent_badge_container),
-        column![
-            text("QuaRyst").size(theme::fs(17.0)).font(Font {
-                weight: font::Weight::Bold,
-                ..Font::default()
-            }),
-            text("Instant Local Search")
-                .size(theme::fs(10.0))
-                .style(theme::dim_text_style()),
-        ]
-        .spacing(1),
+        text("QuaRyst").size(theme::fs(16.0)).font(Font {
+            weight: font::Weight::Bold,
+            ..Font::default()
+        }),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center);
 
     let search_bar = container(
@@ -174,107 +168,125 @@ fn top_navigation(app: &App) -> Element<'_, Message> {
             .on_input(Message::SearchQueryChanged)
             .on_submit(Message::SearchSubmitted)
             .padding(Padding {
-                top: 10.0,
-                bottom: 10.0,
-                left: 8.0,
-                right: 8.0,
+                top: 8.0,
+                bottom: 8.0,
+                left: 6.0,
+                right: 6.0,
             })
-            .size(theme::fs(15.0))
+            .size(theme::fs(14.5))
             .style(theme::search_input())
             .width(Length::Fill),
-            if app.search_query.is_empty() {
-                Element::from(Space::new().width(0).height(0))
+            // Fixed-width clear slot prevents the input and toggles from shifting.
+            container(if app.search_query.is_empty() {
+                Element::from(
+                    Space::new()
+                        .width(Length::Fixed(24.0))
+                        .height(Length::Fixed(24.0)),
+                )
             } else {
                 Element::from(
                     button(load_icon_size("x", 14.0))
                         .on_press(Message::SearchQueryChanged(String::new()))
                         .style(theme::ghost_button())
-                        .padding(Padding::new(6.0)),
+                        .padding(Padding::new(5.0)),
                 )
-            },
-            // Case Match Toggle Button ("Aa")
-            tooltip(
-                button(text("Aa").size(theme::fs(12.0)).font(Font {
-                    weight: font::Weight::Bold,
-                    ..Font::default()
-                }))
-                .on_press(Message::ToggleCaseSensitive(!app.settings.case_sensitive))
-                .style(move |t, s| theme::nav_button(app.settings.case_sensitive)(t, s))
-                .padding(Padding::from([5, 8])),
-                container(text("Match Case").size(theme::fs(11.0)))
-                    .padding(Padding::from([4, 8]))
-                    .style(theme::badge_container),
-                tooltip::Position::Bottom,
-            ),
-            // Whole Word Toggle Button ("W")
-            tooltip(
-                button(text("W").size(theme::fs(12.0)).font(Font {
-                    weight: font::Weight::Bold,
-                    ..Font::default()
-                }))
-                .on_press(Message::ToggleWholeWord(!app.settings.whole_word))
-                .style(move |t, s| theme::nav_button(app.settings.whole_word)(t, s))
-                .padding(Padding::from([5, 8])),
-                container(text("Whole Word").size(theme::fs(11.0)))
-                    .padding(Padding::from([4, 8]))
-                    .style(theme::badge_container),
-                tooltip::Position::Bottom,
-            ),
-            // Search Mode Toggle Button
-            tooltip(
-                button(
-                    row![
-                        load_icon_size(
-                            match app.search_mode {
-                                SearchMode::FullText => "file-text",
-                                SearchMode::Filename => "file",
-                            },
-                            12.0
-                        ),
-                        text(match app.search_mode {
-                            SearchMode::FullText => "Text",
-                            SearchMode::Filename => "File",
-                        })
-                        .size(theme::fs(11.0))
-                        .font(Font {
+            })
+            .width(Length::Fixed(26.0))
+            .align_x(Alignment::Center),
+            // Segmented query-option pill (Case, Whole Word, Text/File mode)
+            container(
+                row![
+                    // Case Match Toggle Button ("Aa")
+                    tooltip(
+                        button(text("Aa").size(theme::fs(12.0)).font(Font {
                             weight: font::Weight::Bold,
                             ..Font::default()
+                        }))
+                        .on_press(Message::ToggleCaseSensitive(!app.settings.case_sensitive))
+                        .style(move |t, s| theme::nav_button(app.settings.case_sensitive)(t, s))
+                        .padding(Padding::from([4, 7])),
+                        container(text("Match Case").size(theme::fs(11.0)))
+                            .padding(Padding::from([4, 8]))
+                            .style(theme::badge_container),
+                        tooltip::Position::Bottom,
+                    ),
+                    // Whole Word Toggle Button ("W")
+                    tooltip(
+                        button(text("W").size(theme::fs(12.0)).font(Font {
+                            weight: font::Weight::Bold,
+                            ..Font::default()
+                        }))
+                        .on_press(Message::ToggleWholeWord(!app.settings.whole_word))
+                        .style(move |t, s| theme::nav_button(app.settings.whole_word)(t, s))
+                        .padding(Padding::from([4, 7])),
+                        container(text("Whole Word").size(theme::fs(11.0)))
+                            .padding(Padding::from([4, 8]))
+                            .style(theme::badge_container),
+                        tooltip::Position::Bottom,
+                    ),
+                    // Search Mode Toggle Button
+                    tooltip(
+                        button(
+                            row![
+                                load_icon_size(
+                                    match app.search_mode {
+                                        SearchMode::FullText => "file-text",
+                                        SearchMode::Filename => "file",
+                                    },
+                                    12.0
+                                ),
+                                text(match app.search_mode {
+                                    SearchMode::FullText => "Text",
+                                    SearchMode::Filename => "File",
+                                })
+                                .size(theme::fs(11.0))
+                                .font(Font {
+                                    weight: font::Weight::Bold,
+                                    ..Font::default()
+                                })
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center)
+                        )
+                        .on_press(Message::SearchModeChanged(match app.search_mode {
+                            SearchMode::FullText => SearchMode::Filename,
+                            SearchMode::Filename => SearchMode::FullText,
+                        }))
+                        .style(move |t, s| {
+                            let active = matches!(app.search_mode, SearchMode::Filename);
+                            theme::nav_button(active)(t, s)
                         })
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center)
-                )
-                .on_press(Message::SearchModeChanged(match app.search_mode {
-                    SearchMode::FullText => SearchMode::Filename,
-                    SearchMode::Filename => SearchMode::FullText,
-                }))
-                .style(move |t, s| {
-                    let active = matches!(app.search_mode, SearchMode::Filename);
-                    theme::nav_button(active)(t, s)
-                })
-                .padding(Padding::from([5, 10])),
-                container(
-                    text("Switch between Full Text and Filename search").size(theme::fs(11.0))
-                )
-                .padding(Padding::from([4, 8]))
-                .style(theme::badge_container),
-                tooltip::Position::Bottom,
-            ),
-            if app.is_searching {
+                        .padding(Padding::from([4, 8])),
+                        container(
+                            text("Switch between Full Text and Filename search")
+                                .size(theme::fs(11.0))
+                        )
+                        .padding(Padding::from([4, 8]))
+                        .style(theme::badge_container),
+                        tooltip::Position::Bottom,
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center)
+            )
+            .padding(Padding::new(2.0))
+            .style(theme::badge_container),
+            // Fixed-width action slot prevents layout jump between idle and searching states.
+            container(if app.is_searching {
                 Element::from(
                     container(
                         row![
                             iced_aw::Spinner::new()
                                 .width(iced::Length::Fixed(14.0))
                                 .height(iced::Length::Fixed(14.0)),
-                            text("Searching...")
+                            text("Searching")
                                 .size(theme::fs(12.0))
                                 .style(theme::dim_text_style()),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
                     )
-                    .padding(Padding::from([4, 12])),
+                    .padding(Padding::from([5, 10])),
                 )
             } else {
                 Element::from(
@@ -291,12 +303,14 @@ fn top_navigation(app: &App) -> Element<'_, Message> {
                     )
                     .on_press(Message::SearchSubmitted)
                     .style(theme::search_button())
-                    .padding(Padding::from([6, 14])),
+                    .padding(Padding::from([5, 12])),
                 )
-            }
+            })
+            .width(Length::Fixed(94.0))
+            .align_x(Alignment::End),
         ]
         .spacing(6)
-        .padding(Padding::from([4, 12]))
+        .padding(Padding::from([3, 10]))
         .align_y(Alignment::Center),
     )
     .style(theme::input_container)
@@ -368,10 +382,10 @@ fn top_navigation(app: &App) -> Element<'_, Message> {
             menu_items,
         ]
         .padding(Padding {
-            top: 10.0,
-            bottom: 10.0,
-            left: 18.0,
-            right: 18.0,
+            top: 8.0,
+            bottom: 8.0,
+            left: 16.0,
+            right: 16.0,
         })
         .align_y(Alignment::Center),
     )

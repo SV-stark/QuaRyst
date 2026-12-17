@@ -380,6 +380,18 @@ pub type ParseOutcome = Result<(ParsedDocument, [u8; 32])>;
 /// Outcome for a whole batch, positionally matching the input `paths`.
 pub type BatchParseResult = Vec<ParseOutcome>;
 
+/// Parses a single file with its BLAKE3 content hash, using the plaintext fast path when eligible.
+fn parse_one_with_hash(path: &Path) -> ParseOutcome {
+    if is_plaintext_fast_path(path) {
+        let (content, hash) = parse_plaintext(path)?;
+        Ok((plaintext_document(path, content), hash))
+    } else {
+        let doc = parse_file_sync(path)?;
+        let hash = hash_file_streaming(path)?;
+        Ok((doc, hash))
+    }
+}
+
 /// Parses a batch of files in parallel on the Rayon pool inside `spawn_blocking`.
 pub async fn parse_files_batch(
     paths: &[PathBuf],
@@ -396,16 +408,7 @@ pub async fn parse_files_batch(
     tokio::task::spawn_blocking(move || {
         owned
             .par_iter()
-            .map(|path| {
-                if is_plaintext_fast_path(path) {
-                    let (content, hash) = parse_plaintext(path)?;
-                    Ok((plaintext_document(path, content), hash))
-                } else {
-                    let doc = parse_file_sync(path)?;
-                    let hash = hash_file_streaming(path)?;
-                    Ok((doc, hash))
-                }
-            })
+            .map(|path| parse_one_with_hash(path))
             .collect()
     })
     .await
@@ -414,6 +417,20 @@ pub async fn parse_files_batch(
             "Batch parse pool panicked: {e}"
         ))))
     })
+}
+
+/// Parses `items` in parallel and streams each finished outcome to `on_result`
+/// immediately rather than buffering the whole chunk in memory.
+pub fn parse_chunk_streaming<F>(items: Vec<(PathBuf, u64, u64)>, on_result: F)
+where
+    F: Fn(u64, u64, ParseOutcome) + Send + Sync,
+{
+    use rayon::prelude::*;
+
+    items.into_par_iter().for_each(|(path, modified, size)| {
+        let outcome = parse_one_with_hash(&path);
+        on_result(modified, size, outcome);
+    });
 }
 
 fn extract_pdf(path: &Path) -> Result<(String, Option<CompactString>)> {

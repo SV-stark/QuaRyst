@@ -21,7 +21,7 @@ pub struct IndexWriterManager {
 
 impl IndexWriterManager {
     /// Calculate optimal heap size based on system resources
-    /// Returns heap size in bytes (min 32MB, max 256MB)
+    /// Returns heap size in bytes (min 30MB, max 64MB)
     fn calculate_heap_size() -> usize {
         let available_memory = std::env::var("FLASH_SEARCH_MEMORY_MB")
             .ok()
@@ -30,12 +30,12 @@ impl IndexWriterManager {
                 || {
                     let (total_mem, _, _) = crate::system::throttling::get_system_memory();
                     let system_memory = usize::try_from(total_mem).unwrap_or(usize::MAX);
-                    (system_memory / 20).clamp(32_000_000, 256_000_000)
+                    (system_memory / 64).clamp(30_000_000, 64_000_000)
                 },
                 |mb| mb * 1_000_000,
             );
 
-        available_memory.clamp(32_000_000, 256_000_000)
+        available_memory.clamp(30_000_000, 64_000_000)
     }
 
     pub fn new(index: &Index, memory_limit_mb: u32) -> Result<Self> {
@@ -43,7 +43,7 @@ impl IndexWriterManager {
 
         // Use user-provided memory limit if it's within reasonable bounds,
         // otherwise fall back to adaptive calculation.
-        let heap_size = if (32..=2048).contains(&memory_limit_mb) {
+        let heap_size = if (16..=2048).contains(&memory_limit_mb) {
             info!(
                 "Using user-configured index writer heap size: {} MB",
                 memory_limit_mb
@@ -59,8 +59,13 @@ impl IndexWriterManager {
             calculated
         };
 
+        // Tantivy requires at least 15 MB of arena per indexing thread.
+        let max_threads_by_heap = (heap_size / 15_000_000).max(1);
+        let writer_threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().clamp(1, 4))
+            .min(max_threads_by_heap);
         let writer = index
-            .writer(heap_size)
+            .writer_with_num_threads(writer_threads, heap_size)
             .map_err(|e| FlashError::index(format!("Failed to create index writer: {e}")))?;
 
         let path_field = schema
@@ -145,15 +150,16 @@ impl IndexWriterManager {
 
         document.add_text(self.path_field, &doc.path);
 
-        // Unify content and keywords into a single stream to keep posting list lean
-        let combined = doc.keywords.as_ref().map_or_else(
-            || doc.content.clone(),
+        // Unify content and keywords into a single stream without cloning `doc.content`
+        // in the common case where `keywords` is `None`.
+        let combined: std::borrow::Cow<'_, str> = doc.keywords.as_ref().map_or(
+            std::borrow::Cow::Borrowed(doc.content.as_str()),
             |keywords| {
                 let mut c = String::with_capacity(doc.content.len() + keywords.len() + 1);
                 c.push_str(&doc.content);
                 c.push(' ');
                 c.push_str(keywords);
-                c
+                std::borrow::Cow::Owned(c)
             },
         );
         document.add_text(self.content_field, &combined);
@@ -163,16 +169,16 @@ impl IndexWriterManager {
         #[allow(clippy::items_after_statements)]
         const PREVIEW_CAP: usize = 4096;
         let preview = if combined.len() <= PREVIEW_CAP {
-            combined
+            &*combined
         } else {
             // Truncate at a char boundary to avoid splitting a multibyte char.
             let mut end = PREVIEW_CAP;
             while !combined.is_char_boundary(end) && end > 0 {
                 end -= 1;
             }
-            combined[..end].to_string()
+            &combined[..end]
         };
-        document.add_text(self.content_preview_field, &preview);
+        document.add_text(self.content_preview_field, preview);
 
         if let Some(ref title) = doc.title {
             document.add_text(self.title_field, title);

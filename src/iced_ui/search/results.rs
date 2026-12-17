@@ -38,7 +38,7 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
     let (start, end, item_height) = if is_table {
         let item_height = 32.0_f32;
         const VISIBLE_BUFFER: usize = 5;
-        let viewport_height = 600.0_f32;
+        let viewport_height = (app.window_height - 180.0).max(240.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let visible_count =
             ((viewport_height / item_height) as usize + VISIBLE_BUFFER).min(display_count);
@@ -65,26 +65,34 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
             .size(theme::fs(12.0))
             .style(theme::muted_text_style()),
             Space::new().width(Length::Fill),
-            button(text("Cards").size(theme::fs(11.0)))
-                .on_press(Message::ResultsViewChanged(ResultsView::Cards))
-                .style(move |t, s| {
-                    if is_table {
-                        theme::ghost_button()(t, s)
-                    } else {
-                        theme::primary_button()(t, s)
-                    }
-                })
-                .padding(Padding::from([3, 10])),
-            button(text("Table").size(theme::fs(11.0)))
-                .on_press(Message::ResultsViewChanged(ResultsView::Table))
-                .style(move |t, s| {
-                    if is_table {
-                        theme::primary_button()(t, s)
-                    } else {
-                        theme::ghost_button()(t, s)
-                    }
-                })
-                .padding(Padding::from([3, 10])),
+            container(
+                row![
+                    button(text("Cards").size(theme::fs(11.0)))
+                        .on_press(Message::ResultsViewChanged(ResultsView::Cards))
+                        .style(move |t, s| {
+                            if is_table {
+                                theme::ghost_button()(t, s)
+                            } else {
+                                theme::primary_button()(t, s)
+                            }
+                        })
+                        .padding(Padding::from([3, 10])),
+                    button(text("Table").size(theme::fs(11.0)))
+                        .on_press(Message::ResultsViewChanged(ResultsView::Table))
+                        .style(move |t, s| {
+                            if is_table {
+                                theme::primary_button()(t, s)
+                            } else {
+                                theme::ghost_button()(t, s)
+                            }
+                        })
+                        .padding(Padding::from([3, 10])),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center)
+            )
+            .padding(Padding::new(2.0))
+            .style(theme::badge_container),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -321,7 +329,7 @@ fn result_item_view<'a>(
     let is_hovered = hovered_item_index == Some(i);
     let is_batch_selected = selected_paths.contains(&res.path);
 
-    let mut actions_row = row![].spacing(8);
+    let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
     if is_hovered || is_selected {
         actions_row = actions_row.push(
             row![
@@ -335,7 +343,7 @@ fn result_item_view<'a>(
                 )
                 .on_press(Message::OpenFile(res.path.clone()))
                 .style(theme::ghost_button())
-                .padding(Padding::from([4, 8])),
+                .padding(Padding::from([3, 8])),
                 button(
                     row![
                         load_icon_size("folder-open", 13.0),
@@ -346,14 +354,16 @@ fn result_item_view<'a>(
                 )
                 .on_press(Message::OpenFolder(res.path.clone()))
                 .style(theme::ghost_button())
-                .padding(Padding::from([4, 8])),
+                .padding(Padding::from([3, 8])),
                 button(load_icon_size("copy", 14.0))
                     .on_press(Message::CopyPath(res.path.clone()))
                     .style(theme::ghost_button())
-                    .padding(Padding::new(5.0)),
+                    .padding(Padding::new(4.0)),
             ]
             .spacing(4),
         );
+    } else {
+        actions_row = actions_row.push(Space::new().height(Length::Fixed(24.0)));
     }
 
     let file_icon_name = crate::iced_ui::icons::extension_icon(res.extension.as_deref());
@@ -396,26 +406,18 @@ fn result_item_view<'a>(
             )
             .padding(Padding::from([2, 6]))
             .style(|t| theme::file_badge_container(t, res.extension.as_deref())),
-            container(
-                text(
-                    res.size
-                        .map_or_else(|| "Unknown size".to_string(), crate::iced_ui::format_size)
-                )
-                .size(theme::fs(10.0))
-            )
-            .padding(Padding::from([2, 6]))
-            .style(theme::badge_container),
-            container(
-                text(
-                    res.modified
-                        .map_or_else(|| "Unknown date".to_string(), crate::iced_ui::format_date)
-                )
-                .size(theme::fs(10.0))
-            )
-            .padding(Padding::from([2, 6]))
-            .style(theme::badge_container),
+            text(format!(
+                "{}  ·  {}",
+                res.size
+                    .map_or_else(|| "Unknown size".to_string(), crate::iced_ui::format_size),
+                res.modified
+                    .map_or_else(|| "Unknown date".to_string(), crate::iced_ui::format_date),
+            ))
+            .size(theme::fs(11.0))
+            .style(theme::dim_text_style()),
         ]
-        .spacing(6),
+        .spacing(8)
+        .align_y(Alignment::Center),
         if res.snippets.is_empty() {
             Element::from(Space::new().height(0))
         } else {
@@ -431,7 +433,7 @@ fn result_item_view<'a>(
             Element::from(snippet_col)
         }
     ]
-    .spacing(8);
+    .spacing(6);
 
     let card_body = if is_selected {
         let accent_strip = container(Space::new().width(Length::Fixed(4.0)).height(Length::Fill))
@@ -463,7 +465,7 @@ fn result_item_view<'a>(
     };
 
     let mut item_area = container(card_body)
-        .padding(Padding::new(14.0))
+        .padding(Padding::from([11, 14]))
         .style(if is_selected {
             theme::result_card_selected
         } else {

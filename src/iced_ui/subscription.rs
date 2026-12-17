@@ -54,6 +54,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         iced::window::Event::Unfocused => Message::WindowUnfocused(id),
         iced::window::Event::Focused => Message::WindowFocused(id),
         iced::window::Event::Opened { .. } => Message::WindowIdCaptured(id),
+        iced::window::Event::Resized(size) => Message::WindowResized(size.height),
         // Intercept the window close so `minimize_to_tray` actually means
         // something. Previously there was no close handler at all, so the
         // checkbox labelled "minimize to system tray on window close" did

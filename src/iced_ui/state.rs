@@ -119,6 +119,7 @@ pub enum Message {
     SortColumnClicked(SortBy),
     ExportResults(String), // format: "csv" or "json"
     WindowIdCaptured(iced::window::Id),
+    WindowResized(f32),
     WindowFocused(iced::window::Id),
     WindowUnfocused(iced::window::Id),
     ActivateWindow(Option<String>),
@@ -253,6 +254,7 @@ pub struct App {
     #[allow(dead_code)]
     pub(crate) tray_icon: Option<tray_icon::TrayIcon>,
     pub(crate) window_id: Option<iced::window::Id>,
+    pub(crate) window_height: f32,
     pub(crate) window_focused: bool,
     pub(crate) window_minimized: bool,
     pub(crate) progress_rx: Option<flume::Receiver<ProgressEvent>>,
@@ -312,6 +314,7 @@ impl Default for App {
             is_loading_preview: false,
             tray_icon: None,
             window_id: None,
+            window_height: 768.0,
             window_focused: true,
             window_minimized: false,
             progress_rx: None,

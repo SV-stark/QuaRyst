@@ -97,7 +97,8 @@ pub struct ProgressEvent {
     pub current_folder: String,
 }
 
-const BATCH_SIZE: usize = 5000;
+const BATCH_SIZE: usize = 250;
+const MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
 /// Number of batches between Tantivy commits during a scan.
 ///
@@ -105,7 +106,7 @@ const BATCH_SIZE: usize = 5000;
 /// multi-hour index run discards *everything* written so far. Committing every
 /// `COMMIT_EVERY_BATCHES` batches bounds that loss window while keeping segment
 /// churn low.
-const COMMIT_EVERY_BATCHES: usize = 4;
+const COMMIT_EVERY_BATCHES: usize = 40;
 
 /// Counters describing what a scan actually managed to persist.
 ///
@@ -222,6 +223,7 @@ impl Scanner {
         let mut filename_batch: Vec<crate::indexer::filename_index::FilenameEntry> =
             Vec::with_capacity(BATCH_SIZE);
         let mut processed: usize = 0;
+        let mut batch_bytes: usize = 0;
         let mut batches_since_commit: usize = 0;
         let mut cancelled = false;
 
@@ -251,12 +253,14 @@ impl Scanner {
 
             // Clone path before moving doc
             let doc_path = task.doc.path.clone();
+            batch_bytes += task.doc.content.len() + doc_path.len();
             doc_batch.push((task.doc, task.modified, task.size));
             meta_batch.push((doc_path, task.modified, task.size, task.content_hash));
             processed += 1;
 
-            // Flush batch when full
-            if doc_batch.len() >= BATCH_SIZE {
+            // Flush batch when full by count or byte budget
+            if doc_batch.len() >= BATCH_SIZE || batch_bytes >= MAX_BATCH_BYTES {
+                batch_bytes = 0;
                 batches_since_commit += 1;
                 let should_commit = batches_since_commit >= COMMIT_EVERY_BATCHES;
                 Self::flush_batches(
@@ -464,12 +468,12 @@ impl Scanner {
         });
 
         // --- Stage 2: Content Indexing (Async Batched) ---
-        const CHUNK_SIZE: usize = 200;
+        const CHUNK_SIZE: usize = 64;
 
-        // Bounded tasks channel with backpressure
-        let (task_tx, task_rx) = flume::bounded::<IndexTask>(BATCH_SIZE);
+        // Bounded tasks channel with tight backpressure to keep parsed text in RAM small
+        let (task_tx, task_rx) = flume::bounded::<IndexTask>(128);
         // Async channel for sending path-chunks from the blocking walker to the async parser.
-        let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<Vec<(PathBuf, u64, u64)>>(32);
+        let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<Vec<(PathBuf, u64, u64)>>(8);
 
         let metadata_db_for_filter = self.metadata_db.clone();
         let metadata_db_for_writer = self.metadata_db.clone();
@@ -479,7 +483,6 @@ impl Scanner {
         let total_files = total.clone();
 
         let indexing_threads = settings.indexing_threads;
-        let enable_ocr = settings.enable_ocr;
         let file_size_limit_mb = settings.index_file_size_limit_mb;
         let allowed_extensions: Arc<std::collections::HashSet<String>> = Arc::new(
             settings
@@ -562,19 +565,30 @@ impl Scanner {
             // chunk_tx drops here, closing chunk_rx.
         });
 
-        // --- Stage 2b: Async Xberg batch parser ---
-        // Receives chunks over the mpsc channel and runs native pure-Rust parsers.
-        // concurrent JoinSet-based batch extractor directly on the Tokio runtime.
+        // --- Stage 2b: Streaming parallel parser ---
+        // Receives chunks and streams each parsed document directly into `task_tx`
+        // as soon as it finishes, so fast text files are never held behind slow PDFs.
         let task_tx_for_parser = task_tx.clone();
         let progress_tx_for_parser = self.progress_tx.clone();
         let total_files_for_parser = total.clone();
 
         let cancel_for_parser = cancel.clone();
 
-        let parser_handle = tokio::spawn(async move {
-            info!("Stage 2b: Async Xberg batch parsing");
+        let parser_handle = tokio::task::spawn_blocking(move || {
+            crate::system::throttling::enter_background_thread_mode();
+            info!("Stage 2b: Streaming parallel parsing");
 
-            while let Some(chunk) = chunk_rx.recv().await {
+            let num_threads = if indexing_threads > 0 {
+                usize::from(indexing_threads).clamp(1, 16)
+            } else {
+                std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
+            };
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(num_threads)
+                .build()
+                .ok();
+
+            while let Some(chunk) = chunk_rx.blocking_recv() {
                 if cancel_for_parser.is_cancelled() {
                     break;
                 }
@@ -583,19 +597,11 @@ impl Scanner {
                     continue;
                 }
 
-                let mut paths_to_parse = Vec::with_capacity(chunk.len());
-                let mut meta_to_parse = Vec::with_capacity(chunk.len());
-
-                for (path, modified, size) in chunk {
-                    paths_to_parse.push(path);
-                    meta_to_parse.push((modified, size));
-                }
-
                 if let Some(tx) = &progress_tx_for_parser {
                     let current_total = total_files_for_parser.load(Ordering::Relaxed);
-                    let first_file = paths_to_parse
+                    let first_file = chunk
                         .first()
-                        .and_then(|p| p.file_name())
+                        .and_then(|(p, _, _)| p.file_name())
                         .map_or_else(String::new, |n| n.to_string_lossy().to_string());
 
                     let _ = tx.try_send(ProgressEvent {
@@ -604,7 +610,7 @@ impl Scanner {
                         current_folder: String::new(),
                         processed: 0,
                         total: current_total,
-                        status: format!("Parsing batch of {} files...", paths_to_parse.len()),
+                        status: format!("Parsing batch of {} files...", chunk.len()),
                         eta_seconds: 0,
                         files_per_second: 0.0,
                     });
@@ -613,67 +619,35 @@ impl Scanner {
                 let load_metrics =
                     crate::system::throttling::get_adaptive_system_load(indexing_threads);
                 if load_metrics.throttle_delay_ms > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(
+                    std::thread::sleep(std::time::Duration::from_millis(
                         load_metrics.throttle_delay_ms,
-                    ))
-                    .await;
+                    ));
                 }
 
-                match crate::parsers::parse_files_batch(
-                    &paths_to_parse,
-                    load_metrics.active_threads,
-                    enable_ocr,
-                )
-                .await
-                {
-                    Ok(results) => {
-                        for (parsed_res, (modified, size)) in
-                            results.into_iter().zip(meta_to_parse.into_iter())
-                        {
-                            match parsed_res {
-                                Ok((parsed, hash)) => {
-                                    if task_tx_for_parser
-                                        .send(IndexTask {
-                                            doc: parsed,
-                                            modified,
-                                            size,
-                                            content_hash: hash,
-                                        })
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!("Failed to parse file: {}", e);
-                                }
+                let send_outcome =
+                    |modified: u64, size: u64, outcome: crate::parsers::ParseOutcome| {
+                        if cancel_for_parser.is_cancelled() {
+                            return;
+                        }
+                        match outcome {
+                            Ok((parsed, hash)) => {
+                                let _ = task_tx_for_parser.send(IndexTask {
+                                    doc: parsed,
+                                    modified,
+                                    size,
+                                    content_hash: hash,
+                                });
+                            }
+                            Err(e) => {
+                                warn!("Failed to parse file: {}", e);
                             }
                         }
-                    }
-                    Err(e) => {
-                        warn!("Async batch crashed ({e}), falling back to per-file parsing");
-                        for (path, (modified, size)) in
-                            paths_to_parse.into_iter().zip(meta_to_parse.into_iter())
-                        {
-                            if let Ok((parsed, hash)) =
-                                crate::parsers::parse_file_with_hash(&path, enable_ocr).await
-                            {
-                                if task_tx_for_parser
-                                    .send(IndexTask {
-                                        doc: parsed,
-                                        modified,
-                                        size,
-                                        content_hash: hash,
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            } else {
-                                warn!("Failed to parse file {:?}", path);
-                            }
-                        }
-                    }
+                    };
+
+                if let Some(ref p) = pool {
+                    p.install(|| crate::parsers::parse_chunk_streaming(chunk, send_outcome));
+                } else {
+                    crate::parsers::parse_chunk_streaming(chunk, send_outcome);
                 }
             }
             drop(task_tx_for_parser);

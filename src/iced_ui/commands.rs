@@ -807,6 +807,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::WindowResized(height) => {
+            app.window_height = height.max(240.0);
+            Task::none()
+        }
         Message::WindowFocused(id) => {
             app.window_id = Some(id);
             app.window_focused = true;

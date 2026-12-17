@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.19.6] - 2026-12-17
+
+### Changed
+- **Streaming Parallel Indexing & Lower Memory Footprint.** Replaced buffered per-chunk collection with `parse_chunk_streaming` on a bounded Rayon pool so fast text/code files flush to Tantivy immediately without waiting behind slow PDFs; shrunk scanner `BATCH_SIZE` (`5000` → `250`), `CHUNK_SIZE` (`200` → `64`), and channel capacity (`5000` → `128`) with a `16 MB` byte-budget flush; capped adaptive Tantivy `IndexWriter` heap to `30–64 MB` across `1–4` threads (respecting the `15 MB/thread` floor); and eliminated `doc.content` cloning in `IndexWriterManager::create_tantivy_document` via `Cow<str>`.
+- **Cleaner, Jitter-Free Iced UI.** Simplified the top navigation bar, grouped `Aa` / `W` / `Text|File` and `Cards | Table` into segmented pills, reserved fixed slots for clear/search controls and row hover actions to stop layout shifts, replaced separate size/date pills on result cards with a compact metadata line, and wired `iced::window::Event::Resized` to `App.window_height` for accurate Table virtual scrolling.
+
 ## [0.19.5] - 2026-12-06
 
 ### Fixed
