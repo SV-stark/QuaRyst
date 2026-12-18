@@ -36,8 +36,9 @@ pub const MAX_RESULTS_LIMIT: usize = 10_000;
 pub const COMMON_EXTENSIONS: &[&str] = &[
     // Documents & Office
     "pdf", "docx", "docm", "dotx", "dotm", "doc", "xlsx", "xlsm", "xltx", "xltm", "xls", "pptx",
-    "pptm", "ppsx", "potx", "potm", "ppt", "odt", "ods", "odp", "epub", "rtf",
-    // Markup, Web & Geo
+    "pptm", "ppsx", "potx", "potm", "ppt", "odt", "ods", "odp", "epub", "fb2", "mobi", "rtf",
+    // Email
+    "eml", "msg", "mbox", // Markup, Web & Geo
     "html", "htm", "xhtml", "xht", "xml", "svg", "kml", "md", "markdown", "tex",
     // Text, Data & Logs
     "txt", "csv", "tsv", "json", "yaml", "yml", "toml", "ini", "conf", "config", "env", "log",
@@ -140,6 +141,7 @@ impl Default for AppSettings {
                 "node_modules/".to_string(),
                 "target/".to_string(),
                 "AppData/".to_string(),
+                "Windows/".to_string(),
                 "*.tmp".to_string(),
                 "*.temp".to_string(),
                 "Thumbs.db".to_string(),

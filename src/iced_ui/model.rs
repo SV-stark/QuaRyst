@@ -291,6 +291,11 @@ pub fn get_results_scrollable_id() -> Id {
     ID.get_or_init(Id::unique).clone()
 }
 
+pub fn get_preview_scrollable_id() -> Id {
+    static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    ID.get_or_init(Id::unique).clone()
+}
+
 /// Stable Iced subscription id for indexing progress.
 #[must_use]
 pub fn get_progress_subscription_id() -> Id {

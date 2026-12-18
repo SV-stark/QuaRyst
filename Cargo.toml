@@ -1,6 +1,6 @@
 [package]
 name = "quaryst"
-version = "0.19.6"
+version = "0.19.7"
 description = "Ultrafast local text search"
 authors = ["QuaRyst Team"]
 repository = "https://github.com/SV-stark/QuaRyst"
@@ -21,6 +21,7 @@ name = "quaryst"
 default = []
 # Kept for backwards-compatibility with build scripts; native parsers do not bundle Tesseract.
 ocr = []
+hot = ["iced/hot"]
 
 [build-dependencies]
 winres = "0.1"
@@ -119,7 +120,6 @@ mimalloc = { version = "0.1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
-log-panics = "2.1"
 shadcn-iced = "0.3.0"
 
 # calamine, sevenz-rust, and unrar are now redundant or handled by Kreuzberg

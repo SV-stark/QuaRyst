@@ -248,12 +248,14 @@ fn match_options_section(app: &App) -> iced::widget::Column<'_, Message> {
                     .label("Match Case")
                     .on_toggle(Message::ToggleCaseSensitive)
                     .size(theme::fs(16.0))
-                    .text_size(12),
+                    .text_size(12)
+                    .style(theme::filter_checkbox()),
                 checkbox(app.settings.whole_word)
                     .label("Whole Word")
                     .on_toggle(Message::ToggleWholeWord)
                     .size(theme::fs(16.0))
-                    .text_size(12),
+                    .text_size(12)
+                    .style(theme::filter_checkbox()),
             ]
             .spacing(8)
         )
@@ -353,6 +355,7 @@ fn extension_checkbox<'a>(ext: &'a str, app: &App) -> Element<'a, Message> {
         .on_toggle(move |_| Message::ToggleFilterExtension(ext.to_string()))
         .size(theme::fs(16.0))
         .text_size(12)
+        .style(theme::filter_checkbox())
         .into()
 }
 

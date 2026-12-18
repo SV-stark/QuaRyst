@@ -174,6 +174,7 @@ pub(super) fn results_panel(app: &App) -> Element<'_, Message> {
                 result_elements.push(table_row_view(
                     app.selected_index,
                     app.hovered_item_index,
+                    &app.table_col_widths,
                     i,
                     res,
                 ));
@@ -521,75 +522,110 @@ fn sort_header_button(
     }
 }
 
+fn column_resize_handle(col: usize, is_active: bool) -> Element<'static, Message> {
+    let divider = container(
+        container(
+            Space::new()
+                .width(Length::Fixed(1.0))
+                .height(Length::Fixed(14.0)),
+        )
+        .style(move |t| container::Style {
+            background: Some(iced::Background::Color(if is_active {
+                theme::ACCENT_BLUE
+            } else {
+                shadcn_iced::tokens(t).palette.border
+            })),
+            ..Default::default()
+        }),
+    )
+    .width(Length::Fixed(6.0))
+    .height(Length::Fixed(22.0))
+    .center_x(Length::Fixed(6.0))
+    .center_y(Length::Fixed(22.0));
+
+    mouse_area(divider)
+        .on_press(Message::StartColumnResize(col))
+        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+        .into()
+}
+
 fn table_header_and_filters(app: &App) -> Element<'_, Message> {
+    let w = &app.table_col_widths;
+    let active_col = app.resizing_column.map(|(c, _, _)| c);
+
     let headers = row![
         sort_header_button(
             "Name",
             Some(SortBy::Name),
             app.sort_by,
             app.sort_descending,
-            Length::FillPortion(3),
+            Length::Fixed(w[0]),
         ),
+        column_resize_handle(0, active_col == Some(0)),
         sort_header_button(
             "Modified",
             Some(SortBy::DateModified),
             app.sort_by,
             app.sort_descending,
-            Length::Fixed(130.0),
+            Length::Fixed(w[1]),
         ),
-        sort_header_button(
-            "Path",
-            None,
-            app.sort_by,
-            app.sort_descending,
-            Length::FillPortion(4),
-        ),
+        column_resize_handle(1, active_col == Some(1)),
+        sort_header_button("Path", None, app.sort_by, app.sort_descending, Length::Fill,),
+        column_resize_handle(2, active_col == Some(2)),
         sort_header_button(
             "Type",
             None,
             app.sort_by,
             app.sort_descending,
-            Length::Fixed(70.0),
+            Length::Fixed(w[2]),
         ),
+        column_resize_handle(3, active_col == Some(3)),
         sort_header_button(
             "Size",
             Some(SortBy::Size),
             app.sort_by,
             app.sort_descending,
-            Length::Fixed(90.0),
+            Length::Fixed(w[3]),
         ),
     ]
-    .spacing(6)
     .align_y(Alignment::Center);
 
     let filter_row = row![
         TextInput::new("eg: report", &app.column_filters.name)
             .on_input(|s| Message::ColumnFilterChanged(ColumnFilterField::Name, s))
             .size(theme::fs(11.0))
-            .padding(4)
-            .width(Length::FillPortion(3)),
+            .padding(Padding::from([5, 6]))
+            .style(theme::bordered_input())
+            .width(Length::Fixed(w[0])),
+        Space::new().width(Length::Fixed(6.0)),
         TextInput::new("2024-01~2024-06", &app.column_filters.modified)
             .on_input(|s| Message::ColumnFilterChanged(ColumnFilterField::Modified, s))
             .size(theme::fs(11.0))
-            .padding(4)
-            .width(Length::Fixed(130.0)),
+            .padding(Padding::from([5, 6]))
+            .style(theme::bordered_input())
+            .width(Length::Fixed(w[1])),
+        Space::new().width(Length::Fixed(6.0)),
         TextInput::new("eg: work", &app.column_filters.path)
             .on_input(|s| Message::ColumnFilterChanged(ColumnFilterField::Path, s))
             .size(theme::fs(11.0))
-            .padding(4)
-            .width(Length::FillPortion(4)),
-        TextInput::new("pdf docx", &app.column_filters.ext)
+            .padding(Padding::from([5, 6]))
+            .style(theme::bordered_input())
+            .width(Length::Fill),
+        Space::new().width(Length::Fixed(6.0)),
+        TextInput::new("pdf", &app.column_filters.ext)
             .on_input(|s| Message::ColumnFilterChanged(ColumnFilterField::Ext, s))
             .size(theme::fs(11.0))
-            .padding(4)
-            .width(Length::Fixed(70.0)),
-        TextInput::new("1 MB~10 MB", &app.column_filters.size)
+            .padding(Padding::from([5, 6]))
+            .style(theme::bordered_input())
+            .width(Length::Fixed(w[2])),
+        Space::new().width(Length::Fixed(6.0)),
+        TextInput::new("1MB~10MB", &app.column_filters.size)
             .on_input(|s| Message::ColumnFilterChanged(ColumnFilterField::Size, s))
             .size(theme::fs(11.0))
-            .padding(4)
-            .width(Length::Fixed(90.0)),
+            .padding(Padding::from([5, 6]))
+            .style(theme::bordered_input())
+            .width(Length::Fixed(w[3])),
     ]
-    .spacing(6)
     .align_y(Alignment::Center);
 
     container(column![headers, filter_row].spacing(4))
@@ -599,12 +635,13 @@ fn table_header_and_filters(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-fn table_row_view(
+fn table_row_view<'a>(
     selected_index: Option<usize>,
     hovered_item_index: Option<usize>,
+    col_widths: &[f32; 4],
     i: usize,
-    res: &FileItem,
-) -> Element<'_, Message> {
+    res: &'a FileItem,
+) -> Element<'a, Message> {
     let is_selected = selected_index == Some(i);
     let is_hovered = hovered_item_index == Some(i);
 
@@ -629,27 +666,50 @@ fn table_row_view(
         .map_or_else(|| "—".to_string(), crate::iced_ui::format_size);
 
     let row_content = row![
-        text(file_name)
-            .size(theme::fs(12.0))
-            .width(Length::FillPortion(3)),
-        text(modified)
-            .size(theme::fs(11.0))
-            .style(theme::dim_text_style())
-            .width(Length::Fixed(130.0)),
-        text(folder)
-            .size(theme::fs(11.0))
-            .style(theme::dim_text_style())
-            .width(Length::FillPortion(4)),
-        text(ext)
-            .size(theme::fs(10.5))
-            .style(theme::muted_text_style())
-            .width(Length::Fixed(70.0)),
-        text(size)
-            .size(theme::fs(11.0))
-            .style(theme::dim_text_style())
-            .width(Length::Fixed(90.0)),
+        container(
+            text(file_name)
+                .size(theme::fs(12.0))
+                .wrapping(text::Wrapping::None)
+        )
+        .clip(true)
+        .width(Length::Fixed(col_widths[0])),
+        Space::new().width(Length::Fixed(6.0)),
+        container(
+            text(modified)
+                .size(theme::fs(11.0))
+                .wrapping(text::Wrapping::None)
+                .style(theme::dim_text_style())
+        )
+        .clip(true)
+        .width(Length::Fixed(col_widths[1])),
+        Space::new().width(Length::Fixed(6.0)),
+        container(
+            text(folder)
+                .size(theme::fs(11.0))
+                .wrapping(text::Wrapping::None)
+                .style(theme::dim_text_style())
+        )
+        .clip(true)
+        .width(Length::Fill),
+        Space::new().width(Length::Fixed(6.0)),
+        container(
+            text(ext)
+                .size(theme::fs(10.5))
+                .wrapping(text::Wrapping::None)
+                .style(theme::muted_text_style())
+        )
+        .clip(true)
+        .width(Length::Fixed(col_widths[2])),
+        Space::new().width(Length::Fixed(6.0)),
+        container(
+            text(size)
+                .size(theme::fs(11.0))
+                .wrapping(text::Wrapping::None)
+                .style(theme::dim_text_style())
+        )
+        .clip(true)
+        .width(Length::Fixed(col_widths[3])),
     ]
-    .spacing(6)
     .align_y(Alignment::Center);
 
     let mut row_box = container(row_content)

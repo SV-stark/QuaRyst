@@ -95,6 +95,30 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.sort_results();
             Task::none()
         }
+        Message::StartColumnResize(col) => {
+            if let Some(&w) = app.table_col_widths.get(col) {
+                app.resizing_column = Some((col, app.last_cursor_x, w));
+            }
+            Task::none()
+        }
+        Message::CursorMoved(x) => {
+            app.last_cursor_x = x;
+            if let Some((col, start_x, start_w)) = app.resizing_column {
+                let dx = x - start_x;
+                match col {
+                    0 => app.table_col_widths[0] = (start_w + dx).clamp(90.0, 500.0),
+                    1 => app.table_col_widths[1] = (start_w + dx).clamp(80.0, 220.0),
+                    2 => app.table_col_widths[2] = (start_w - dx).clamp(40.0, 140.0),
+                    3 => app.table_col_widths[3] = (start_w - dx).clamp(56.0, 160.0),
+                    _ => {}
+                }
+            }
+            Task::none()
+        }
+        Message::EndColumnResize => {
+            app.resizing_column = None;
+            Task::none()
+        }
         Message::ResultsViewChanged(view) => {
             app.results_view = view;
             Task::none()
@@ -193,8 +217,27 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::PreviewLoaded(id, preview) => {
             if id == app.active_preview_id.load(Ordering::Relaxed) {
                 app.preview_result = Some(preview);
+                app.preview_match_index = 0;
                 app.is_loading_preview = false;
             }
+            Task::none()
+        }
+        Message::PrevPreviewMatch => scroll_to_preview_match(app, -1),
+        Message::NextPreviewMatch => scroll_to_preview_match(app, 1),
+        Message::CopySnippet(snippet) => {
+            let clean = snippet.replace("<b>", "").replace("</b>", "");
+            Task::perform(
+                async move {
+                    match crate::commands::copy_to_clipboard_internal(&clean) {
+                        Ok(()) => Message::ShowToast("Snippet copied to clipboard".to_string()),
+                        Err(e) => Message::ShowToast(format!("Could not copy snippet: {e}")),
+                    }
+                },
+                Message::from,
+            )
+        }
+        Message::ToggleSyntaxHelp => {
+            app.show_syntax_help = !app.show_syntax_help;
             Task::none()
         }
         Message::PreviewFailed(id, err) => {
@@ -247,9 +290,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.commit_text_inputs();
                 return app.save_settings();
             }
-            // Dismiss in priority order: open menu, then selection, then query.
-            // The first two only mutate state, so they share a branch.
-            if app.context_menu.take().is_some() || app.selected_index.take().is_some() {
+            // Dismiss in priority order: syntax help, open menu, then selection, then query.
+            if app.show_syntax_help {
+                app.show_syntax_help = false;
+                Task::none()
+            } else if app.context_menu.take().is_some() || app.selected_index.take().is_some() {
                 Task::none()
             } else if !app.search_query.is_empty() {
                 app.search_query.clear();
@@ -1117,6 +1162,45 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         _ => Task::none(),
     }
+}
+
+fn scroll_to_preview_match(app: &mut App, delta: isize) -> Task<Message> {
+    let Some(preview) = &app.preview_result else {
+        return Task::none();
+    };
+    let match_indices: Vec<usize> = preview
+        .elements
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, el)| el.spans.iter().any(|(_, c)| c.is_some()).then_some(idx))
+        .collect();
+    let total_matches = match_indices.len();
+    if total_matches == 0 {
+        return Task::none();
+    }
+
+    let cur = app.preview_match_index.min(total_matches - 1);
+    let next = if delta < 0 {
+        cur.checked_sub(1).unwrap_or(total_matches - 1)
+    } else {
+        (cur + 1) % total_matches
+    };
+    app.preview_match_index = next;
+
+    let y = match app.preview_mode {
+        super::model::PreviewMode::Full => {
+            let total_elems = preview.elements.len().max(1);
+            (match_indices[next] as f32 / total_elems as f32).clamp(0.0, 1.0)
+        }
+        super::model::PreviewMode::Matches => {
+            (next as f32 / total_matches.max(1) as f32).clamp(0.0, 1.0)
+        }
+    };
+
+    iced::widget::operation::snap_to(
+        super::model::get_preview_scrollable_id(),
+        iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+    )
 }
 
 /// Removes every indexed file under `dir` from both the search index and the

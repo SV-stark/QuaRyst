@@ -265,6 +265,20 @@ fn top_navigation(app: &App) -> Element<'_, Message> {
                         .style(theme::badge_container),
                         tooltip::Position::Bottom,
                     ),
+                    // Query Syntax Cheat-Sheet Toggle ("?")
+                    tooltip(
+                        button(text("?").size(theme::fs(12.0)).font(Font {
+                            weight: font::Weight::Bold,
+                            ..Font::default()
+                        }))
+                        .on_press(Message::ToggleSyntaxHelp)
+                        .style(move |t, s| theme::nav_button(app.show_syntax_help)(t, s))
+                        .padding(Padding::from([4, 7])),
+                        container(text("Search Syntax Guide").size(theme::fs(11.0)))
+                            .padding(Padding::from([4, 8]))
+                            .style(theme::badge_container),
+                        tooltip::Position::Bottom,
+                    ),
                 ]
                 .spacing(2)
                 .align_y(Alignment::Center)
@@ -429,18 +443,85 @@ fn main_layout(app: &App) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    // The context menu floats above the results list and swallows clicks so
-    // clicking a menu entry does not also select the row underneath it.
-    let body: Element<'_, Message> = match &app.context_menu {
-        Some(menu_state) => {
-            let menu = context_menu_overlay(menu_state);
-            stack![body, menu].into()
-        }
-        None => body.into(),
-    };
+    // Float the context menu or syntax cheat-sheet above the main layout.
+    let mut body: Element<'_, Message> = body.into();
+    if app.show_syntax_help {
+        body = stack![body, syntax_help_overlay()].into();
+    }
+    if let Some(menu_state) = &app.context_menu {
+        let menu = context_menu_overlay(menu_state);
+        body = stack![body, menu].into();
+    }
 
     // Clicking anywhere outside an open menu dismisses it.
     mouse_area(body).on_press(Message::HideContextMenu).into()
+}
+
+fn syntax_help_overlay() -> Element<'static, Message> {
+    let rows = [
+        ("ext:pdf,rs", "Filter by extension(s)"),
+        ("size:>10mb  size:1mb~5mb", "Filter by file size"),
+        (
+            "modified:week  modified:>2026-01-01",
+            "Filter by modified date",
+        ),
+        ("path:finance", "Match folder or path segment"),
+        ("\"exact phrase\"~3", "Exact phrase or word proximity"),
+        ("/regex/", "Regular expression match"),
+        ("report~", "Fuzzy spelling match"),
+        ("-draft", "Exclude matching term"),
+        ("F3 / Shift+F3", "Jump next / previous match in preview"),
+    ];
+
+    let mut list = column![
+        row![
+            text("Search Syntax & Shortcuts")
+                .size(theme::fs(13.0))
+                .font(Font {
+                    weight: font::Weight::Bold,
+                    ..Font::default()
+                }),
+            Space::new().width(Length::Fill),
+            button(load_icon_size("x", 13.0))
+                .on_press(Message::ToggleSyntaxHelp)
+                .style(theme::ghost_button())
+                .padding(Padding::new(4.0)),
+        ]
+        .align_y(Alignment::Center),
+        shadcn_iced::separator::separator(),
+    ]
+    .spacing(6);
+
+    for (syntax, desc) in rows {
+        list = list.push(
+            row![
+                container(text(syntax).font(Font::MONOSPACE).size(theme::fs(11.0)))
+                    .padding(Padding::from([2, 6]))
+                    .style(theme::badge_container)
+                    .width(Length::Fixed(230.0)),
+                text(desc)
+                    .size(theme::fs(11.5))
+                    .style(theme::muted_text_style()),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    container(
+        container(list)
+            .padding(Padding::new(14.0))
+            .width(Length::Fixed(470.0))
+            .style(theme::padded_card_container),
+    )
+    .padding(Padding {
+        top: 8.0,
+        right: 24.0,
+        ..Padding::default()
+    })
+    .width(Length::Fill)
+    .align_x(Alignment::End)
+    .into()
 }
 
 fn status_bar(app: &App) -> Element<'_, Message> {
@@ -492,8 +573,10 @@ fn status_bar(app: &App) -> Element<'_, Message> {
     }
 
     if let Some(p) = app.rebuild_progress {
-        status_row = status_row
-            .push(container(iced::widget::progress_bar(0.0..=1.0, p)).width(Length::Fixed(100.0)));
+        status_row = status_row.push(
+            container(iced::widget::progress_bar(0.0..=1.0, p).girth(6.0))
+                .width(Length::Fixed(100.0)),
+        );
         status_row = status_row.push(Space::new().width(Length::Fixed(8.0)));
 
         if let Some(eta) = app.rebuild_eta {
@@ -523,7 +606,7 @@ fn status_bar(app: &App) -> Element<'_, Message> {
         );
     }
 
-    container(status_row.padding(Padding {
+    container(status_row.align_y(Alignment::Center).padding(Padding {
         top: 6.0,
         bottom: 6.0,
         left: 18.0,

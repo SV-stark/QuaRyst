@@ -9,8 +9,88 @@ use super::super::{App, Message, theme};
 use super::snippet::parse_snippet;
 use crate::iced_ui::icons::{load_icon, load_icon_size};
 use crate::models::{DocumentElementHighlight, ElementType};
-use iced::widget::{Space, button, column, container, rich_text, row, scrollable, span, text};
-use iced::{Alignment, Element, Font, Length, Padding, font};
+use iced::widget::{
+    Space, button, column, container, image, rich_text, row, scrollable, span, text,
+};
+use iced::{Alignment, ContentFit, Element, Font, Length, Padding, font};
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico"
+    )
+}
+
+fn preview_header<'a>(
+    res: Option<&'a crate::iced_ui::FileItem>,
+    title: &'a str,
+    file_icon: &'a str,
+) -> Element<'a, Message> {
+    let quick_actions: Element<'_, Message> = res.map_or_else(
+        || row![].into(),
+        |r| {
+            row![
+                button(
+                    row![
+                        load_icon_size("external-link", 13.0),
+                        text("Open").size(theme::fs(11.0))
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::OpenFile(r.path.clone()))
+                .style(theme::ghost_button())
+                .padding(Padding::from([4, 8])),
+                button(
+                    row![
+                        load_icon_size("folder-open", 13.0),
+                        text("Folder").size(theme::fs(11.0))
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                )
+                .on_press(Message::OpenFolder(r.path.clone()))
+                .style(theme::ghost_button())
+                .padding(Padding::from([4, 8])),
+                button(load_icon_size("copy", 14.0))
+                    .on_press(Message::CopyPath(r.path.clone()))
+                    .style(theme::ghost_button())
+                    .padding(Padding::new(5.0)),
+            ]
+            .spacing(4)
+            .into()
+        },
+    );
+
+    container(
+        row![
+            load_icon_size(file_icon, 20.0),
+            column![
+                text(title).size(theme::fs(14.0)).font(Font {
+                    weight: font::Weight::Bold,
+                    ..Font::default()
+                }),
+                text(res.map_or("", |r| &*r.path))
+                    .size(theme::fs(11.0))
+                    .style(theme::dim_text_style()),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            quick_actions,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding {
+        top: 12.0,
+        bottom: 12.0,
+        left: 18.0,
+        right: 18.0,
+    })
+    .style(theme::header_container)
+    .width(Length::Fill)
+    .into()
+}
 
 fn render_element(element: &DocumentElementHighlight) -> Element<'_, Message> {
     let spans = element
@@ -70,6 +150,31 @@ fn render_element(element: &DocumentElementHighlight) -> Element<'_, Message> {
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
+    let selected_res = app.selected_index.and_then(|i| app.results.get(i));
+    if let Some(r) = selected_res
+        && r.extension.as_deref().is_some_and(is_image_ext)
+    {
+        let header = preview_header(Some(r), &r.title, "file-image");
+        let img = image(image::Handle::from_path(&r.path))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::ScaleDown);
+
+        return column![
+            header,
+            shadcn_iced::separator::separator(),
+            container(img)
+                .padding(Padding::new(18.0))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
     app.preview_result.as_ref().map_or_else(
         || {
             container(
@@ -109,69 +214,7 @@ pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
                 _ => "file",
             };
 
-            let quick_actions: Element<'_, Message> = res.map_or_else(
-                || row![].into(),
-                |r| {
-                    row![
-                        button(
-                            row![
-                                load_icon_size("external-link", 13.0),
-                                text("Open").size(theme::fs(11.0))
-                            ]
-                            .spacing(4)
-                            .align_y(Alignment::Center)
-                        )
-                        .on_press(Message::OpenFile(r.path.clone()))
-                        .style(theme::ghost_button())
-                        .padding(Padding::from([4, 8])),
-                        button(
-                            row![
-                                load_icon_size("folder-open", 13.0),
-                                text("Folder").size(theme::fs(11.0))
-                            ]
-                            .spacing(4)
-                            .align_y(Alignment::Center)
-                        )
-                        .on_press(Message::OpenFolder(r.path.clone()))
-                        .style(theme::ghost_button())
-                        .padding(Padding::from([4, 8])),
-                        button(load_icon_size("copy", 14.0))
-                            .on_press(Message::CopyPath(r.path.clone()))
-                            .style(theme::ghost_button())
-                            .padding(Padding::new(5.0)),
-                    ]
-                    .spacing(4)
-                    .into()
-                },
-            );
-
-            let header = container(
-                row![
-                    load_icon_size(file_icon, 20.0),
-                    column![
-                        text(title).size(theme::fs(14.0)).font(Font {
-                            weight: font::Weight::Bold,
-                            ..Font::default()
-                        }),
-                        text(res.map_or("", |r| &*r.path))
-                            .size(theme::fs(11.0))
-                            .style(theme::dim_text_style()),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    quick_actions,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding {
-                top: 12.0,
-                bottom: 12.0,
-                left: 18.0,
-                right: 18.0,
-            })
-            .style(theme::header_container)
-            .width(Length::Fill);
+            let header = preview_header(res, title, file_icon);
 
             let matching_elements: Vec<(usize, &DocumentElementHighlight)> = preview_result
                 .elements
@@ -182,7 +225,14 @@ pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
                 .collect();
 
             let is_full = app.preview_mode == PreviewMode::Full;
-            let mode_toggle = row![
+            let total_matches = matching_elements.len();
+            let current_match = if total_matches == 0 {
+                0
+            } else {
+                app.preview_match_index.min(total_matches - 1) + 1
+            };
+
+            let mut mode_toggle = row![
                 button(text("Full Text").size(theme::fs(11.0)))
                     .on_press(Message::PreviewModeChanged(PreviewMode::Full))
                     .style(move |t, s| {
@@ -193,7 +243,7 @@ pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
                         }
                     })
                     .padding(Padding::from([4, 10])),
-                button(text(format!("Matches ({})", matching_elements.len())).size(theme::fs(11.0)))
+                button(text(format!("Matches ({total_matches})")).size(theme::fs(11.0)))
                     .on_press(Message::PreviewModeChanged(PreviewMode::Matches))
                     .style(move |t, s| {
                         if is_full {
@@ -207,12 +257,53 @@ pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
             .spacing(6)
             .align_y(Alignment::Center);
 
+            if total_matches > 0 {
+                mode_toggle = mode_toggle.push(
+                    container(
+                        row![
+                            button(text("▲").size(theme::fs(10.0)))
+                                .on_press(Message::PrevPreviewMatch)
+                                .style(theme::ghost_button())
+                                .padding(Padding::from([3, 6])),
+                            text(format!("{current_match}/{total_matches}"))
+                                .size(theme::fs(11.0))
+                                .style(theme::dim_text_style()),
+                            button(text("▼").size(theme::fs(10.0)))
+                                .on_press(Message::NextPreviewMatch)
+                                .style(theme::ghost_button())
+                                .padding(Padding::from([3, 6])),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding::from([1, 4]))
+                    .style(theme::badge_container),
+                );
+            }
+
+            let active_match_idx = if total_matches == 0 {
+                None
+            } else {
+                Some(app.preview_match_index.min(total_matches - 1))
+            };
+            let active_elem_idx = active_match_idx
+                .and_then(|m_idx| matching_elements.get(m_idx))
+                .map(|(line_no, _)| line_no - 1);
+
             let content: Element<'_, Message> = match app.preview_mode {
-                PreviewMode::Full => {
-                    column(preview_result.elements.iter().map(render_element))
-                        .spacing(10)
-                        .into()
-                }
+                PreviewMode::Full => column(preview_result.elements.iter().enumerate().map(|(idx, el)| {
+                    if active_elem_idx == Some(idx) {
+                        container(render_element(el))
+                            .padding(Padding::from([4, 8]))
+                            .style(theme::active_match_container)
+                            .width(Length::Fill)
+                            .into()
+                    } else {
+                        render_element(el)
+                    }
+                }))
+                .spacing(10)
+                .into(),
                 PreviewMode::Matches => {
                     if matching_elements.is_empty() {
                         text("No inline highlights in the previewed excerpt. Switch to Full Text to read the document.")
@@ -220,24 +311,35 @@ pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
                             .style(theme::dim_text_style())
                             .into()
                     } else {
-                        column(matching_elements.into_iter().take(400).map(|(line_no, el)| {
-                            container(
-                                row![
-                                    text(format!("{line_no}"))
-                                        .font(Font::MONOSPACE)
-                                        .size(theme::fs(11.0))
-                                        .style(theme::dim_text_style())
-                                        .width(Length::Fixed(34.0)),
-                                    container(render_element(el)).width(Length::Fill),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Start),
-                            )
-                            .padding(Padding::from([6, 10]))
-                            .style(theme::hit_highlight_container)
-                            .width(Length::Fill)
-                            .into()
-                        }))
+                        column(
+                            matching_elements
+                                .into_iter()
+                                .take(400)
+                                .enumerate()
+                                .map(|(m_idx, (line_no, el))| {
+                                    let is_active = active_match_idx == Some(m_idx);
+                                    container(
+                                        row![
+                                            text(format!("{line_no}"))
+                                                .font(Font::MONOSPACE)
+                                                .size(theme::fs(11.0))
+                                                .style(theme::dim_text_style())
+                                                .width(Length::Fixed(34.0)),
+                                            container(render_element(el)).width(Length::Fill),
+                                        ]
+                                        .spacing(8)
+                                        .align_y(Alignment::Start),
+                                    )
+                                    .padding(Padding::from([6, 10]))
+                                    .style(if is_active {
+                                        theme::active_match_container
+                                    } else {
+                                        theme::hit_highlight_container
+                                    })
+                                    .width(Length::Fill)
+                                    .into()
+                                }),
+                        )
                         .spacing(6)
                         .into()
                     }
@@ -319,6 +421,7 @@ pub(super) fn right_panel(app: &App) -> Element<'_, Message> {
                 .spacing(18)
                 .padding(Padding::new(18.0)),
             )
+            .id(crate::iced_ui::model::get_preview_scrollable_id())
             .height(Length::Fill);
 
             column![header, shadcn_iced::separator::separator(), body]
@@ -340,6 +443,10 @@ fn hit_row(idx: usize, content: &str) -> Element<'_, Message> {
                 })
                 .style(theme::dim_text_style()),
             container(parse_snippet(content)).width(Length::Fill),
+            button(load_icon_size("copy", 13.0))
+                .on_press(Message::CopySnippet(content.to_string()))
+                .style(theme::ghost_button())
+                .padding(Padding::new(4.0)),
         ]
         .spacing(10)
         .align_y(Alignment::Start),

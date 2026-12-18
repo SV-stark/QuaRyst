@@ -274,7 +274,16 @@ pub fn parse_file_sync(path: &Path) -> Result<ParsedDocument> {
             })?,
             None,
         ),
-        "doc" | "xls" | "ppt" => (legacy_binary(path)?, None),
+        "doc" | "xls" | "ppt" | "msg" => (legacy_binary(path)?, None),
+        "eml" => extract_eml(path)?,
+        "mbox" => (extract_mbox(path)?, None),
+        "fb2" => {
+            let bytes = memory_map::read_file(path)?;
+            let raw = decode_text_bytes(&bytes)
+                .ok_or_else(|| FlashError::parse(path, "Binary content detected".to_string()))?;
+            (strip_tags(&raw), None)
+        }
+        "mobi" => extract_mobi(path)?,
         "xhtml" | "xht" | "svg" | "kml" => {
             let bytes = memory_map::read_file(path)?;
             let raw = decode_text_bytes(&bytes)
@@ -770,6 +779,241 @@ fn legacy_binary(path: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// Extracts key headers (`Subject`, `From`, `To`, `Date`) and readable body
+/// text from an RFC 5322 `.eml` message without external dependencies.
+fn extract_eml_str(raw: &str) -> (String, Option<CompactString>) {
+    let mut subject: Option<CompactString> = None;
+    let mut out = String::new();
+    let mut in_headers = true;
+    let mut is_html_part = false;
+    let mut skip_attachment = false;
+    let mut html_buf = String::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if in_headers {
+            if trimmed.is_empty() {
+                in_headers = false;
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("subject") {
+                    if subject.is_none() && !val.is_empty() {
+                        subject = Some(CompactString::from(val));
+                    }
+                    out.push_str("Subject: ");
+                    out.push_str(val);
+                    out.push('\n');
+                } else if key.eq_ignore_ascii_case("from")
+                    || key.eq_ignore_ascii_case("to")
+                    || key.eq_ignore_ascii_case("cc")
+                    || key.eq_ignore_ascii_case("date")
+                {
+                    out.push_str(key);
+                    out.push_str(": ");
+                    out.push_str(val);
+                    out.push('\n');
+                } else if key.eq_ignore_ascii_case("content-type")
+                    && val.to_ascii_lowercase().contains("text/html")
+                {
+                    is_html_part = true;
+                }
+            }
+            continue;
+        }
+
+        // Handle MIME part boundaries inside multipart emails.
+        if trimmed.starts_with("--") && trimmed.len() > 6 && !trimmed.contains(' ') {
+            if is_html_part && !html_buf.is_empty() {
+                out.push_str(&strip_tags(&html_buf));
+                out.push('\n');
+                html_buf.clear();
+            }
+            is_html_part = false;
+            skip_attachment = false;
+            continue;
+        }
+
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("content-type:") {
+            is_html_part = lower.contains("text/html");
+            skip_attachment = !lower.contains("text/") && !lower.contains("multipart/");
+            continue;
+        }
+        if lower.starts_with("content-transfer-encoding:")
+            && (lower.contains("base64") && skip_attachment)
+        {
+            continue;
+        }
+        if lower.starts_with("content-disposition:") && lower.contains("attachment") {
+            skip_attachment = true;
+            continue;
+        }
+        if skip_attachment {
+            continue;
+        }
+
+        if is_html_part {
+            html_buf.push_str(trimmed);
+            html_buf.push('\n');
+        } else {
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+
+    if is_html_part && !html_buf.is_empty() {
+        out.push_str(&strip_tags(&html_buf));
+    }
+
+    (out, subject)
+}
+
+fn extract_eml(path: &Path) -> Result<(String, Option<CompactString>)> {
+    let bytes = memory_map::read_file(path)?;
+    let raw = String::from_utf8_lossy(&bytes);
+    Ok(extract_eml_str(&raw))
+}
+
+fn extract_mbox(path: &Path) -> Result<String> {
+    let bytes = memory_map::read_file(path)?;
+    let raw = String::from_utf8_lossy(&bytes);
+    let mut out = String::new();
+    let mut msg_buf = String::new();
+
+    for line in raw.lines() {
+        if line.starts_with("From ") && !msg_buf.is_empty() {
+            let (parsed, _) = extract_eml_str(&msg_buf);
+            out.push_str(&parsed);
+            out.push_str("\n---\n");
+            msg_buf.clear();
+        } else {
+            msg_buf.push_str(line);
+            msg_buf.push('\n');
+        }
+    }
+    if !msg_buf.is_empty() {
+        let (parsed, _) = extract_eml_str(&msg_buf);
+        out.push_str(&parsed);
+    }
+    Ok(out)
+}
+
+/// Decompresses `PalmDOC` LZ77 records from a `.mobi` / `.prc` e-book and strips HTML tags.
+fn extract_mobi(path: &Path) -> Result<(String, Option<CompactString>)> {
+    let bytes = memory_map::read_file(path)?;
+    if bytes.len() < 78 {
+        return Err(FlashError::parse(path, "Invalid MOBI header".to_string()));
+    }
+
+    let raw_title = &bytes[..32];
+    let title_end = raw_title.iter().position(|&b| b == 0).unwrap_or(32);
+    let title = std::str::from_utf8(&raw_title[..title_end])
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(CompactString::from);
+
+    let num_records = u16::from_be_bytes([bytes[76], bytes[77]]) as usize;
+    let table_end = 78 + num_records * 8;
+    if num_records < 2 || bytes.len() < table_end {
+        return Err(FlashError::parse(
+            path,
+            "Invalid MOBI record table".to_string(),
+        ));
+    }
+
+    let mut offsets = Vec::with_capacity(num_records + 1);
+    for i in 0..num_records {
+        let off_idx = 78 + i * 8;
+        let off = u32::from_be_bytes([
+            bytes[off_idx],
+            bytes[off_idx + 1],
+            bytes[off_idx + 2],
+            bytes[off_idx + 3],
+        ]) as usize;
+        offsets.push(off.min(bytes.len()));
+    }
+    offsets.push(bytes.len());
+
+    // Record 0 is the PalmDOC header: compression (u16), text_record_count (u16 @ offset 8).
+    let rec0 = &bytes[offsets[0]..offsets[1]];
+    if rec0.len() < 16 {
+        return Err(FlashError::parse(
+            path,
+            "Invalid PalmDOC record 0".to_string(),
+        ));
+    }
+    let compression = u16::from_be_bytes([rec0[0], rec0[1]]);
+    let text_records = (u16::from_be_bytes([rec0[8], rec0[9]]) as usize).min(num_records - 1);
+
+    let mut html_bytes = Vec::new();
+    for rec in 1..=text_records {
+        let start = offsets[rec];
+        let end = offsets[rec + 1];
+        if start >= end {
+            continue;
+        }
+        let slice = &bytes[start..end];
+        match compression {
+            1 => html_bytes.extend_from_slice(slice),
+            2 => palmdoc_decompress(slice, &mut html_bytes),
+            _ => {
+                // Unsupported compression (e.g. Huff/CDIC DRM); fall back to printable ASCII runs.
+                break;
+            }
+        }
+    }
+
+    let text = if html_bytes.is_empty() {
+        legacy_binary(path)?
+    } else {
+        let raw = String::from_utf8_lossy(&html_bytes);
+        strip_tags(&raw)
+    };
+
+    Ok((text, title))
+}
+
+fn palmdoc_decompress(src: &[u8], dst: &mut Vec<u8>) {
+    let mut i = 0;
+    while i < src.len() {
+        let b = src[i];
+        i += 1;
+        match b {
+            0x00 | 0x09..=0x7F => dst.push(b),
+            0x01..=0x08 => {
+                let count = usize::from(b).min(src.len() - i);
+                dst.extend_from_slice(&src[i..i + count]);
+                i += count;
+            }
+            0x80..=0xBF => {
+                if i >= src.len() {
+                    break;
+                }
+                let next = src[i];
+                i += 1;
+                let pair = (u16::from(b) << 8) | u16::from(next);
+                let distance = usize::from((pair >> 3) & 0x07FF);
+                let length = usize::from(pair & 0x07) + 3;
+                if distance == 0 || distance > dst.len() {
+                    continue;
+                }
+                for _ in 0..length {
+                    let byte = dst[dst.len() - distance];
+                    dst.push(byte);
+                }
+            }
+            0xC0..=0xFF => {
+                dst.push(b' ');
+                dst.push(b ^ 0x80);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -829,5 +1073,22 @@ mod tests {
             strip_tags("<script>if (x < \u{2019}\u{2019}\u{2019}) {}</script>hello"),
             "hello"
         );
+    }
+
+    #[test]
+    fn extract_eml_parses_headers_and_body() {
+        let eml = "From: alice@example.com\nTo: bob@example.com\nSubject: Quarterly Audit\n\nHello Bob,\nPlease review the Shimla report.\n";
+        let (text, subject) = extract_eml_str(eml);
+        assert_eq!(subject.as_deref(), Some("Quarterly Audit"));
+        assert!(text.contains("From: alice@example.com"));
+        assert!(text.contains("Shimla report"));
+    }
+
+    #[test]
+    fn palmdoc_decompresses_literals_and_spaces() {
+        let mut out = Vec::new();
+        // 'H', 'i', space+char ('A' ^ 0x80 = 0xC1, in 0xC0..=0xFF)
+        palmdoc_decompress(&[b'H', b'i', b'A' ^ 0x80], &mut out);
+        assert_eq!(out, b"Hi A");
     }
 }

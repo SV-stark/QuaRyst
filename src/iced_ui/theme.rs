@@ -1,7 +1,7 @@
 use iced::{
     Background, Border, Color, Shadow, Theme, Vector,
     border::Radius,
-    widget::{button, container, text, text_input},
+    widget::{button, checkbox, container, text, text_input},
 };
 
 /// User-selectable interface text scale, as a percentage.
@@ -272,6 +272,24 @@ pub fn hit_highlight_container(theme: &Theme) -> container::Style {
     }
 }
 
+/// Stronger amber outline + tint for the currently stepped `F3` match in Preview.
+pub fn active_match_container(theme: &Theme) -> container::Style {
+    let is_dark = is_dark_theme(theme);
+    container::Style {
+        background: Some(Background::Color(if is_dark {
+            Color::from_rgba(0.96, 0.62, 0.04, 0.16)
+        } else {
+            Color::from_rgba(0.96, 0.62, 0.04, 0.20)
+        })),
+        border: Border {
+            color: HIT_AMBER,
+            width: 2.0,
+            radius: Radius::from(6.0),
+        },
+        ..Default::default()
+    }
+}
+
 #[must_use]
 pub fn code_block_container(theme: &Theme) -> container::Style {
     let is_dark = is_dark_theme(theme);
@@ -442,6 +460,64 @@ pub fn search_input() -> impl Fn(&Theme, text_input::Status) -> text_input::Styl
 
 pub fn small_input() -> impl Fn(&Theme, text_input::Status) -> text_input::Style + use<> {
     search_input()
+}
+
+/// Compact bordered text input for inline table column filters.
+pub fn bordered_input() -> impl Fn(&Theme, text_input::Status) -> text_input::Style + use<> {
+    move |theme: &Theme, status: text_input::Status| {
+        let is_focused = matches!(status, text_input::Status::Focused { .. });
+        text_input::Style {
+            background: Background::Color(panel_color(theme)),
+            border: Border {
+                color: if is_focused {
+                    ACCENT_BLUE
+                } else {
+                    border_color(theme)
+                },
+                width: 1.0,
+                radius: Radius::from(4.0),
+            },
+            icon: text_dim_color(theme),
+            placeholder: text_dim_color(theme),
+            value: text_bright_color(theme),
+            selection: accent_color_light(),
+        }
+    }
+}
+
+/// Checkbox style with a visible unchecked border in both light and dark themes.
+pub fn filter_checkbox() -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style + use<> {
+    move |theme: &Theme, status: checkbox::Status| {
+        let (is_checked, is_hovered) = match status {
+            checkbox::Status::Hovered { is_checked } => (is_checked, true),
+            checkbox::Status::Active { is_checked } | checkbox::Status::Disabled { is_checked } => {
+                (is_checked, false)
+            }
+        };
+        let unchecked_border = if is_dark_theme(theme) {
+            Color::from_rgb(0.40, 0.40, 0.44)
+        } else {
+            Color::from_rgb(0.62, 0.62, 0.68)
+        };
+        checkbox::Style {
+            background: Background::Color(if is_checked {
+                ACCENT_BLUE
+            } else {
+                panel_color(theme)
+            }),
+            icon_color: Color::WHITE,
+            border: Border {
+                color: if is_checked || is_hovered {
+                    ACCENT_BLUE
+                } else {
+                    unchecked_border
+                },
+                width: 1.25,
+                radius: Radius::from(4.0),
+            },
+            text_color: Some(text_bright_color(theme)),
+        }
+    }
 }
 
 // --- Text Styles ---

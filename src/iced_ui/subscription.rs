@@ -221,9 +221,22 @@ pub fn subscription(app: &App) -> Subscription<Message> {
                 }
                 // Dismisses the right-click menu. Without this a menu with no
                 // clickable dismissal trap traps keyboard users.
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::F3) => {
+                    if modifiers.shift() {
+                        Message::PrevPreviewMatch
+                    } else {
+                        Message::NextPreviewMatch
+                    }
+                }
                 iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Message::Escape,
                 _ => Message::NoOp,
             }
+        }
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Message::CursorMoved(position.x)
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Message::EndColumnResize
         }
         _ => Message::NoOp,
     });

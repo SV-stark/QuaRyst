@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.19.7] - 2026-12-18
+
+### Added
+- **Email & E-book Parsers.** Added pure-Rust extractors for `.eml` (headers + plain/HTML body), `.mbox`, `.msg` (legacy OLE2 text runs), `.fb2`, and `.mobi` (`PalmDOC` LZ77 decompression), registered in `COMMON_EXTENSIONS`, plus `"Windows/"` in default `exclude_patterns`.
+- **In-Preview Match Navigation & Image Previews.** Added `▲` / `▼` match stepper (`1/N` indicator), `F3` / `Shift+F3` shortcuts, active-match amber outline (`theme::active_match_container`), `Copy Snippet` button on snippet cards, and inline image rendering (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.ico`).
+- **Query Syntax Cheat-Sheet & Adjustable Table Columns.** Added a `?` syntax guide popover in the search bar (`ext:`, `size:`, `modified:`, `path:`, `"phrase"~N`, `/regex/`, `word~`, `-exclude`, `F3 / Shift+F3`), plus draggable column dividers in Table view.
+- **Dev Hot-Reload Feature.** Added optional `hot = ["iced/hot"]` feature in `Cargo.toml` and removed the unused `log-panics` dependency.
+
+### Fixed
+- **Table View Clipping & Light-Mode Contrast.** Wrapped Table cells in `.clip(true)` with `Wrapping::None` to prevent long filenames and paths from overlapping adjacent columns/rows, added `theme::bordered_input()` for inline column filters, added `theme::filter_checkbox()` for visible light-mode checkbox borders, and slimmed the status-bar progress bar to `6px`.
+
 ## [0.19.6] - 2026-12-17
 
 ### Changed
